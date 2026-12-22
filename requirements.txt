@@ -2,4 +2,5 @@ fastapi
 uvicorn
 requests
 scikit-learn
-requests
+notion-client>=3.1,<4
+regex>=2024.5.15

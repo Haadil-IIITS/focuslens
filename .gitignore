@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.pyc
+*.db
+*.db-*
+*.log
+*.pid
+captures/
+audio_captures/
+sample_handwriting/
+sample_notes/
+style_guide.txt
+/sample_images/*
+!/sample_images/.gitkeep
