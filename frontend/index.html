@@ -4,6 +4,30 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Focus Notes</title>
+  <!-- Google Fonts: Caveat (handwriting-adjacent headings) + Lora (readable serif body) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Lora:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
+  <!-- KaTeX for LaTeX math rendering -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+  <script>
+    window.renderFocusMath = function (el) {
+      if (typeof renderMathInElement === 'function' && el) {
+        renderMathInElement(el, {
+          delimiters: [
+            { left: '$$', right: '$$', display: true },
+            { left: '$', right: '$', display: false }
+          ],
+          throwOnError: false
+        });
+      }
+    };
+    window.addEventListener('DOMContentLoaded', () => {
+      window.renderFocusMath(document.body);
+    });
+  </script>
   <style>
     :root {
       --bg: #0f172a;
@@ -17,6 +41,19 @@
       --ok: #22c55e;
       --warn: #f59e0b;
       --danger: #ef4444;
+      --paper-bg: #f3ecdd;
+      --paper-rule: rgba(128, 112, 84, 0.16);
+      --paper-ink: #242018;
+      --paper-heading: #1d3557;
+      --paper-meta: #6e6454;
+      --paper-shadow: 0 5px 14px rgba(2, 6, 23, 0.36), 0 1px 3px rgba(2, 6, 23, 0.24);
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --paper-bg: #fbf7ef;
+        --paper-rule: rgba(138, 122, 92, 0.15);
+        --paper-shadow: 0 4px 12px rgba(15, 23, 42, 0.12), 0 1px 2px rgba(15, 23, 42, 0.08);
+      }
     }
     * { box-sizing: border-box; }
     body {
@@ -207,34 +244,75 @@
       padding-right: 0.25rem;
     }
     .note-item {
-      background: var(--panel-alt);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 0.7rem 0.8rem;
+      background-color: var(--paper-bg);
+      background-image: repeating-linear-gradient(
+        to bottom,
+        transparent 0px,
+        transparent 23px,
+        var(--paper-rule) 23px,
+        var(--paper-rule) 24px
+      );
+      border: 1px solid rgba(138, 122, 92, 0.28);
+      border-radius: 6px;
+      padding: 0.9rem 1.05rem;
+      box-shadow: var(--paper-shadow);
+      color: var(--paper-ink);
     }
     .note-item-head {
       display: flex;
       justify-content: space-between;
       align-items: baseline;
       gap: 0.5rem;
-      margin-bottom: 0.35rem;
+      margin-bottom: 0.4rem;
+      border-bottom: 1px solid rgba(185, 112, 96, 0.35);
+      padding-bottom: 0.2rem;
     }
     .note-topic {
-      font-weight: 600;
-      font-size: 0.9rem;
-      color: var(--accent);
+      font-family: 'Caveat', cursive;
+      font-weight: 700;
+      font-size: 1.45rem;
+      line-height: 1.1;
+      color: var(--paper-heading);
     }
     .note-time {
-      font-size: 0.75rem;
-      color: var(--muted);
+      font-family: 'Lora', Georgia, serif;
+      font-size: 0.72rem;
+      color: var(--paper-meta);
       white-space: nowrap;
     }
     .note-body {
       margin: 0;
-      font-size: 0.86rem;
-      line-height: 1.45;
+      font-family: 'Lora', Georgia, serif;
+      font-size: 0.87rem;
+      line-height: 24px;
       white-space: pre-wrap;
-      color: var(--text);
+      color: var(--paper-ink);
+    }
+    .note-diagram {
+      margin: 0.45rem 0 0;
+      padding: 0;
+      background: transparent;
+      border: none;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.75rem;
+      line-height: 1.4;
+      white-space: pre-wrap;
+      overflow-x: auto;
+      color: var(--paper-ink);
+    }
+    .note-item .katex,
+    .note-item .katex-display,
+    #floatingNoteBody .katex,
+    #floatingNoteBody .katex-display {
+      background: transparent;
+      border: none;
+      color: var(--paper-ink);
+    }
+    .note-item .katex-display,
+    #floatingNoteBody .katex-display {
+      margin: 0.35rem 0;
+      overflow-x: auto;
+      overflow-y: hidden;
     }
     .empty-state {
       color: var(--muted);
@@ -677,8 +755,10 @@
                 <span class="note-time">${escapeHtml((n.created_at || '').replace('T', ' ').slice(0, 19))}</span>
               </div>
               <p class="note-body">${escapeHtml(n.content || '')}</p>
+              ${n.diagram ? `<pre class="note-diagram">${escapeHtml(n.diagram)}</pre>` : ''}
             </div>
           `).join('');
+          window.renderFocusMath(feed);
         })
         .catch(err => console.error('Notes fetch failed:', err));
     }
@@ -809,6 +889,210 @@
     loadStyle();
     setInterval(pollStatus, 4000);
     setInterval(fetchNotes, 4000);
+  </script>
+
+  <!-- Self-contained Floating Draggable Latest Note Panel -->
+  <style>
+    #floatingNotePanel {
+      position: fixed;
+      top: 76px;
+      right: 20px;
+      width: 300px;
+      max-width: calc(100vw - 24px);
+      background: #1e293b;
+      border: 1px solid #38bdf8;
+      border-radius: 10px;
+      box-shadow: 0 12px 28px rgba(2, 6, 23, 0.55);
+      z-index: 9999;
+      color: #f1f5f9;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      overflow: hidden;
+    }
+    #floatingNoteHeader {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0.5rem 0.7rem;
+      background: #0f172a;
+      border-bottom: 1px solid #334155;
+      cursor: grab;
+      user-select: none;
+    }
+    #floatingNoteHeader:active { cursor: grabbing; }
+    #floatingNoteTitle {
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: #38bdf8;
+      letter-spacing: 0.02em;
+    }
+    #floatingNoteToggle {
+      background: #1e293b;
+      color: #f1f5f9;
+      border: 1px solid #334155;
+      border-radius: 6px;
+      padding: 0.15rem 0.5rem;
+      font-size: 0.75rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    #floatingNoteToggle:hover { background: #334155; }
+    #floatingNoteBody {
+      padding: 0.8rem 0.9rem;
+      max-height: 280px;
+      overflow-y: auto;
+      font-family: 'Lora', Georgia, serif;
+      font-size: 0.82rem;
+      line-height: 24px;
+      background-color: var(--paper-bg);
+      background-image: repeating-linear-gradient(
+        to bottom,
+        transparent 0px,
+        transparent 23px,
+        var(--paper-rule) 23px,
+        var(--paper-rule) 24px
+      );
+      color: var(--paper-ink);
+    }
+    #floatingNotePanel.collapsed #floatingNoteBody {
+      display: none;
+    }
+    #floatingNotePanel.collapsed #floatingNoteHeader {
+      border-bottom: none;
+    }
+    #floatingNoteMeta {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 0.5rem;
+      font-size: 0.72rem;
+      color: var(--paper-meta);
+      margin-bottom: 0.35rem;
+      border-bottom: 1px solid rgba(185, 112, 96, 0.35);
+      padding-bottom: 0.2rem;
+    }
+    #floatingNoteTopic {
+      font-family: 'Caveat', cursive;
+      font-size: 1.35rem;
+      line-height: 1.1;
+      color: var(--paper-heading);
+      font-weight: 700;
+    }
+    #floatingNoteContent {
+      margin: 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: var(--paper-ink);
+    }
+    #floatingNoteDiagram {
+      display: none;
+      margin: 0.45rem 0 0;
+      padding: 0;
+      background: transparent;
+      border: none;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.72rem;
+      line-height: 1.4;
+      white-space: pre-wrap;
+      overflow-x: auto;
+      color: var(--paper-ink);
+    }
+  </style>
+
+  <div id="floatingNotePanel" role="region" aria-label="Latest generated note">
+    <div id="floatingNoteHeader">
+      <span id="floatingNoteTitle">Latest Note</span>
+      <button id="floatingNoteToggle" type="button" aria-expanded="true" title="Collapse or expand">−</button>
+    </div>
+    <div id="floatingNoteBody">
+      <div id="floatingNoteMeta">
+        <span id="floatingNoteTopic">Waiting for notes…</span>
+        <span id="floatingNoteTime"></span>
+      </div>
+      <p id="floatingNoteContent">No generated notes yet.</p>
+      <pre id="floatingNoteDiagram"></pre>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const panel = document.getElementById('floatingNotePanel');
+      const header = document.getElementById('floatingNoteHeader');
+      const toggleBtn = document.getElementById('floatingNoteToggle');
+      const topicEl = document.getElementById('floatingNoteTopic');
+      const timeEl = document.getElementById('floatingNoteTime');
+      const contentEl = document.getElementById('floatingNoteContent');
+      const diagramEl = document.getElementById('floatingNoteDiagram');
+
+      // Dragging via plain JS mousedown / mousemove / mouseup
+      let isDragging = false;
+      let offsetX = 0;
+      let offsetY = 0;
+
+      header.addEventListener('mousedown', (e) => {
+        if (e.target === toggleBtn) return;
+        isDragging = true;
+        const rect = panel.getBoundingClientRect();
+        panel.style.left = rect.left + 'px';
+        panel.style.top = rect.top + 'px';
+        panel.style.right = 'auto';
+        offsetX = e.clientX - rect.left;
+        offsetY = e.clientY - rect.top;
+      });
+
+      document.addEventListener('mousemove', (e) => {
+        if (!isDragging) return;
+        const maxLeft = Math.max(0, window.innerWidth - panel.offsetWidth);
+        const maxTop = Math.max(0, window.innerHeight - header.offsetHeight);
+        const nextLeft = Math.min(Math.max(0, e.clientX - offsetX), maxLeft);
+        const nextTop = Math.min(Math.max(0, e.clientY - offsetY), maxTop);
+        panel.style.left = nextLeft + 'px';
+        panel.style.top = nextTop + 'px';
+      });
+
+      document.addEventListener('mouseup', () => {
+        isDragging = false;
+      });
+
+      // Minimize / collapse toggle
+      toggleBtn.addEventListener('click', () => {
+        const collapsed = panel.classList.toggle('collapsed');
+        toggleBtn.textContent = collapsed ? '+' : '−';
+        toggleBtn.setAttribute('aria-expanded', String(!collapsed));
+      });
+
+      // Poll /notes?latest=true every 12 seconds
+      function pollLatestNote() {
+        fetch('/notes?latest=true')
+          .then((res) => res.json())
+          .then((data) => {
+            const note = data.note || (data.notes && data.notes[0]) || null;
+            if (!note) {
+              topicEl.textContent = 'No notes yet';
+              timeEl.textContent = '';
+              contentEl.textContent = 'No generated notes yet.';
+              diagramEl.style.display = 'none';
+              diagramEl.textContent = '';
+              return;
+            }
+            topicEl.textContent = note.topic || 'Untitled';
+            timeEl.textContent = (note.created_at || '').replace('T', ' ').slice(11, 19);
+            contentEl.textContent = note.content || '';
+            window.renderFocusMath(contentEl);
+            if (note.diagram) {
+              diagramEl.textContent = note.diagram;
+              diagramEl.style.display = 'block';
+            } else {
+              diagramEl.style.display = 'none';
+              diagramEl.textContent = '';
+            }
+          })
+          .catch((err) => console.error('Floating note poll failed:', err));
+      }
+
+      pollLatestNote();
+      setInterval(pollLatestNote, 12000);
+    })();
   </script>
 </body>
 </html>

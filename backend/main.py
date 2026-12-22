@@ -291,22 +291,30 @@ def reanalyze_stored_handwriting() -> str:
 # Generate style guide from sample notes using the LLM
 # ----------------------------------------------------------------------
 def generate_style_guide(notes: list[str]) -> str:
-    """Ask the LLM to produce a detailed style guide from uploaded notes & handwriting photos."""
+    """Ask the LLM to produce a style guide with a CONDITIONAL language-mix mapping from actual samples."""
     sample_text = "\n---\n".join(notes[:20])
     ref_images = load_handwriting_images(limit=5)
     prompt = f"""You are analysing the user's own handwritten/typed study notes (shown in the attached photos and transcriptions below) to build an exact style guide.
 
-Specify clearly:
-1. Language mix (e.g., 100% English, or English/Hindi mix).
-2. Exact layout & structure (headings, underlines, numbered lists, dashes, indentation, boxes, arrows, flowcharts).
-3. Sentence style & length (short fragments, full sentences, definitions, examples).
-4. Common abbreviations, symbols, and emphasis markers the user uses.
-5. Tone (academic, concise, casual, etc.).
+IMPORTANT: Do NOT assume a single fixed English/Hindi language mix for all topics. Instead, inspect EACH sample individually and classify its language mix as one of:
+- pure English
+- light Hindi mixing
+- heavy Hinglish
+
+Then derive a **Conditional Language-Mix Mapping** describing which kinds of topics/notes get which language mix based strictly on what the actual samples show (for example: whether technical/academic topics are pure English with shorthand symbols, while conceptual/casual explanations mix Hindi words/phrases). If there are not enough varied samples to detect a clear pattern, explicitly state: "Insufficient sample variety — default to matching the primary language of the finalized topic's description/transcript."
+
+Include these sections:
+1. **Per-Sample Language Mix Classification:** brief bullet per sample (`Sample N: <topic type> -> <pure English | light Hindi mixing | heavy Hinglish>`).
+2. **Conditional Language-Mix Mapping:** clear conditional rule based on the observed samples (not an assumption).
+3. **Exact layout & structure:** headings, underlines, numbered lists, dashes, indentation, boxes, arrows, flowcharts.
+4. **Sentence style & length:** short fragments, full sentences, definitions, examples.
+5. **Common abbreviations, symbols, and emphasis markers:** exact marks used.
+6. **Tone:** academic, concise, casual, etc.
 
 Transcribed samples:
 {sample_text}
 
-Return **only** the concise style guide as bullet points, no extra commentary.
+Return **only** the concise style guide as bullet points under those sections, no extra commentary.
 """
     return call_llm(prompt, image_paths=ref_images)
 
@@ -324,6 +332,9 @@ def infer_local_style_guide(notes: list[str]) -> str:
     abbrev_str = ", ".join(abbrevs) if abbrevs else "concise phrasing"
     return (
         "Style guide (extracted from uploaded user samples):\n"
+        "- Conditional Language-Mix Mapping: Insufficient sample variety (local heuristic) — "
+        "default to matching the primary language of the finalized topic's description/transcript "
+        "(pure English for English-only technical content; mixed Hinglish when casual/Hindi phrasing appears in the source).\n"
         f"- Format: {fmt}\n"
         "- Tone: personal study notes, direct and clear\n"
         f"- Shorthand & markers: {abbrev_str}\n"
@@ -363,8 +374,8 @@ def ensure_style_guide() -> str:
     if not notes:
         # Fallback generic guide if no notes available
         guide = """Style guide:
-- Language mix: 60% English, 40% Hindi
-- Tone: friendly and encouraging
+- Conditional Language-Mix Mapping: Insufficient sample variety — default to matching the primary language of the finalized topic's description/transcript (pure English if the lecture/text is English, mixed Hinglish if casual/Hindi phrases appear in the source).
+- Tone: concise personal study notes
 - Format: bullet points
 - Abbreviations: none defined
 """
@@ -794,13 +805,17 @@ async def upload_style(request: Request):
 
 
 @app.get("/notes")
-async def list_notes():
-    """Return all saved notes from SQLite as a list of dicts."""
+async def list_notes(latest: bool = False):
+    """Return all saved notes from SQLite, or only the most recent note when latest=true."""
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
-    cur.execute(
-        "SELECT id, topic, content, created_at, embedding, COALESCE(was_edited, 0), updated_at FROM notes ORDER BY created_at DESC"
+    query = (
+        "SELECT id, topic, content, created_at, embedding, COALESCE(was_edited, 0), updated_at "
+        "FROM notes ORDER BY created_at DESC"
     )
+    if latest:
+        query += " LIMIT 1"
+    cur.execute(query)
     rows = cur.fetchall()
     conn.close()
     notes = []
@@ -817,6 +832,8 @@ async def list_notes():
                 "embedding": json.loads(emb_json) if emb_json else None,
             }
         )
+    if latest:
+        return {"note": notes[0] if notes else None, "notes": notes}
     return {"notes": notes}
 
 
@@ -1048,6 +1065,11 @@ def _build_note_prompt(
 
     prompt = f"""You are writing study notes for the user on the topic "{topic}".
 CRITICAL: Strictly imitate the user's exact writing style shown in the style guide, attached handwriting reference photos, and examples below.
+
+CONDITIONAL LANGUAGE MIXING (decide BEFORE writing):
+1. First classify the current topic's nature (e.g., technical/academic/math-heavy vs conceptual/casual/intuitive explanation).
+2. Follow the **Conditional Language-Mix Mapping** in the style guide below — do NOT apply a single fixed English/Hindi ratio uniformly across all topics.
+3. If the style guide notes insufficient sample variety to detect a pattern, match the primary language of the finalized topic's own visual description/transcript below (e.g., English-only lecture stays pure English; casual explanation with Hindi stays mixed Hinglish).
 
 Context from video/screen:
 {context_block}
