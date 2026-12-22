@@ -8,11 +8,35 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Lora:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
+  <!-- Marked for Markdown rendering (runs before KaTeX math auto-render) -->
+  <script defer src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
   <!-- KaTeX for LaTeX math rendering -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
   <script>
+    window.renderFocusMarkdown = function (rawText) {
+      const text = String(rawText ?? '');
+      if (typeof marked === 'undefined' || typeof marked.parse !== 'function') {
+        return text
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/\n/g, '<br>');
+      }
+      // Protect $$...$$ and $...$ math segments so Marked does not alter underscores/asterisks inside LaTeX
+      const mathSegments = [];
+      const protectedText = text.replace(/\$\$[\s\S]+?\$\$|\$(?:\\.|[^$\n])+?\$/g, (match) => {
+        const idx = mathSegments.length;
+        mathSegments.push(match);
+        return `@@FOCUS_MATH_${idx}@@`;
+      });
+      let html = marked.parse(protectedText, { breaks: true, gfm: true });
+      html = html.replace(/@@FOCUS_MATH_(\d+)@@/g, (_, idx) => {
+        return mathSegments[Number(idx)] ?? '';
+      });
+      return html;
+    };
     window.renderFocusMath = function (el) {
       if (typeof renderMathInElement === 'function' && el) {
         renderMathInElement(el, {
@@ -245,13 +269,6 @@
     }
     .note-item {
       background-color: var(--paper-bg);
-      background-image: repeating-linear-gradient(
-        to bottom,
-        transparent 0px,
-        transparent 23px,
-        var(--paper-rule) 23px,
-        var(--paper-rule) 24px
-      );
       border: 1px solid rgba(138, 122, 92, 0.28);
       border-radius: 6px;
       padding: 0.9rem 1.05rem;
@@ -284,9 +301,35 @@
       margin: 0;
       font-family: 'Lora', Georgia, serif;
       font-size: 0.87rem;
-      line-height: 24px;
-      white-space: pre-wrap;
+      line-height: 1.55;
       color: var(--paper-ink);
+    }
+    .note-body h1, .note-body h2, .note-body h3, .note-body h4,
+    #floatingNoteContent h1, #floatingNoteContent h2, #floatingNoteContent h3, #floatingNoteContent h4 {
+      font-family: 'Caveat', cursive;
+      color: var(--paper-heading);
+      margin: 0.45rem 0 0.2rem;
+      line-height: 1.15;
+    }
+    .note-body h1, #floatingNoteContent h1 { font-size: 1.3rem; }
+    .note-body h2, #floatingNoteContent h2 { font-size: 1.2rem; }
+    .note-body h3, #floatingNoteContent h3 { font-size: 1.1rem; }
+    .note-body p, #floatingNoteContent p { margin: 0.25rem 0; }
+    .note-body ul, .note-body ol, #floatingNoteContent ul, #floatingNoteContent ol {
+      margin: 0.25rem 0 0.35rem;
+      padding-left: 1.25rem;
+    }
+    .note-body li, #floatingNoteContent li { margin: 0.15rem 0; }
+    .note-body hr, #floatingNoteContent hr {
+      border: none;
+      border-top: 1px solid rgba(138, 122, 92, 0.25);
+      margin: 0.45rem 0;
+    }
+    .note-body code, #floatingNoteContent code {
+      background: rgba(138, 122, 92, 0.12);
+      padding: 0.05rem 0.25rem;
+      border-radius: 3px;
+      font-size: 0.82em;
     }
     .note-diagram {
       margin: 0.45rem 0 0;
@@ -764,7 +807,7 @@
                 <span class="note-topic">${escapeHtml(n.topic || 'Untitled')}</span>
                 <span class="note-time">${escapeHtml((n.created_at || '').replace('T', ' ').slice(0, 19))}</span>
               </div>
-              <p class="note-body">${escapeHtml(n.content || '')}</p>
+              <div class="note-body">${window.renderFocusMarkdown(n.content || '')}</div>
               ${n.diagram ? `<pre class="note-diagram">${escapeHtml(n.diagram)}</pre>` : ''}
               ${n.illustration_path ? `<img class="note-illustration" src="${escapeHtml(n.illustration_path)}" alt="Illustration for ${escapeHtml(n.topic || 'note')}">` : ''}
             </div>
@@ -1002,15 +1045,8 @@
       overflow-y: auto;
       font-family: 'Lora', Georgia, serif;
       font-size: 0.82rem;
-      line-height: 24px;
+      line-height: 1.5;
       background-color: var(--paper-bg);
-      background-image: repeating-linear-gradient(
-        to bottom,
-        transparent 0px,
-        transparent 23px,
-        var(--paper-rule) 23px,
-        var(--paper-rule) 24px
-      );
       color: var(--paper-ink);
     }
     #floatingNotePanel.collapsed #floatingNoteBody {
@@ -1039,7 +1075,6 @@
     }
     #floatingNoteContent {
       margin: 0;
-      white-space: pre-wrap;
       word-break: break-word;
       color: var(--paper-ink);
     }
@@ -1071,7 +1106,7 @@
         <span id="floatingNoteTopic">Waiting for notes…</span>
         <span id="floatingNoteTime"></span>
       </div>
-      <p id="floatingNoteContent">No generated notes yet.</p>
+      <div id="floatingNoteContent">No generated notes yet.</div>
       <pre id="floatingNoteDiagram"></pre>
       <img id="floatingNoteIllustration" alt="Note illustration" style="display:none;">
     </div>
@@ -1249,7 +1284,7 @@
             }
             topicEl.textContent = note.topic || 'Untitled';
             timeEl.textContent = (note.created_at || '').replace('T', ' ').slice(11, 19);
-            contentEl.textContent = note.content || '';
+            contentEl.innerHTML = window.renderFocusMarkdown(note.content || '');
             window.renderFocusMath(contentEl);
             if (note.diagram) {
               diagramEl.textContent = note.diagram;

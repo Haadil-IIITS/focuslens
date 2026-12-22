@@ -84,14 +84,14 @@ Floating Notes Panel (Document Picture-in-Picture with In-Page Fallback):
 - Fallback for unsupported browsers: feature-detects `'documentPictureInPicture' in window`. On browsers without Document PiP (e.g., Firefox/Safari), `#popOutNotesBtn` is disabled (`"PiP unavailable"`) and the panel falls back to the in-page fixed-position card (`300px` wide, default top-right) with plain JS `mousedown` / `mousemove` / `mouseup` dragging on `#floatingNoteHeader`.
 - Polling endpoint: `GET /notes?latest=true` (added to `backend/main.py` using `ORDER BY created_at DESC LIMIT 1`, returning `{"note": <latest_or_null>, "notes": [...]}`). The panel polls every `12` seconds from the active window context (the PiP window's own `setInterval`/`fetch` when popped out) and returns cleanly to the main page on PiP `pagehide`.
 
-Math Rendering (KaTeX):
-- Added KaTeX (`0.16.11`) CSS, core JS, and the `auto-render` extension via jsDelivr CDN in `frontend/index.html` (frontend-only, no backend changes).
-- `window.renderFocusMath()` renders `$$...$$` (display) and `$...$` (inline) LaTeX segments into proper math symbols on page load and whenever notes update in both `#notesFeed` and `#floatingNotePanel`.
+Math & Markdown Rendering (Marked + KaTeX):
+- Added `marked` (`12.0.2`) via jsDelivr CDN in `frontend/index.html` alongside KaTeX (`0.16.11`) CSS, core JS, and `auto-render` (frontend-only, no backend changes).
+- Rendering order: `window.renderFocusMarkdown()` protects `$...$` / `$$...$$` math segments, converts Markdown (`**bold**`, `###` headings, `-` bullets, etc.) to HTML via `marked.parse()`, restores the math delimiters, and then `window.renderFocusMath()` runs KaTeX `auto-render` on the rendered HTML in both `#notesFeed` and `#floatingNotePanel`.
 
 Paper-Page Note Styling:
-- Individual notes in both the main dashboard (`.note-item`) and the floating draggable notes panel (`#floatingNoteBody`) render in a paper-page visual style: warm cream/off-white background (`--paper-bg`: `#f3ecdd` in dark mode, `#fbf7ef` in light mode), subtle horizontal ruled lines via `repeating-linear-gradient`, and a soft drop shadow.
-- Fonts loaded via Google Fonts: **`Caveat`** (weights `600`, `700`) for handwritten-style note headings (`.note-topic`, `#floatingNoteTopic`), and **`Lora`** (serif, weights `400`, `600`) for readable body text.
-- Inline math (KaTeX) and optional diagram blocks (`.note-diagram`, `#floatingNoteDiagram`) have transparent backgrounds and no borders so they blend directly into the ruled paper page. Purely visual/CSS with no backend changes.
+- Individual notes in both the main dashboard (`.note-item`) and the floating/PiP notes panel (`#floatingNoteBody`) render in a plain paper-page visual style: warm cream/off-white background (`--paper-bg`: `#f3ecdd` in dark mode, `#fbf7ef` in light mode) and a soft drop shadow, with the repeating ruled-line pattern removed so text never overlaps lines.
+- Fonts loaded via Google Fonts: **`Caveat`** (weights `600`, `700`) for handwritten-style note headings (`.note-topic`, `#floatingNoteTopic`, Markdown headings), and **`Lora`** (serif, weights `400`, `600`) for readable body text.
+- Inline math (KaTeX) and optional diagram blocks (`.note-diagram`, `#floatingNoteDiagram`) have transparent backgrounds and no borders so they blend directly into the plain paper page. Purely visual/CSS with no backend changes.
 
 Optional Note Illustrations (Google AI Studio / Gemini Image API):
 - Environment variable: `GOOGLE_AI_API_KEY` (never hardcoded or committed; placeholder included in `.env.example`). Optional model override: `GEMINI_IMAGE_MODEL` (default `"gemini-2.5-flash-image"`).
