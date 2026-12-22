@@ -5,53 +5,572 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Focus Notes</title>
   <style>
-    body { font-family: Arial, sans-serif; margin: 2rem; }
-    #result { margin-top: 1rem; font-size: 1.2rem; }
-    button { padding: 0.5rem 1rem; font-size: 1rem; }
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --panel-alt: #162032;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-hover: #0ea5e9;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      margin: 0;
+      padding: 1.25rem 1.5rem 2rem;
+      background: var(--bg);
+      color: var(--text);
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      margin-bottom: 1.25rem;
+      padding-bottom: 0.9rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .title-group h1 {
+      margin: 0;
+      font-size: 1.4rem;
+      letter-spacing: -0.01em;
+    }
+    .status-bar select {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.2rem 0.4rem;
+      font-size: 0.8rem;
+      cursor: pointer;
+    }
+    .status-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.75rem;
+      font-size: 0.875rem;
+      color: var(--muted);
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.25rem 0.65rem;
+      border-radius: 999px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-size: 0.8rem;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+    .dot.ok { background: var(--ok); }
+    .dot.live {
+      background: var(--ok);
+      box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.25);
+    }
+    button {
+      padding: 0.55rem 1rem;
+      font-size: 0.9rem;
+      font-weight: 600;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      background: var(--accent);
+      color: #082f49;
+      transition: background 0.15s ease;
+    }
+    button:hover { background: var(--accent-hover); }
+    button.secondary {
+      background: var(--panel-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    button.secondary:hover { background: var(--border); }
+    button.danger {
+      background: var(--danger);
+      color: #fff;
+    }
+
+    /* Side-by-side Video + Live Notes */
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1.45fr) minmax(300px, 1fr);
+      gap: 1rem;
+      align-items: stretch;
+      margin-bottom: 1.25rem;
+    }
+    @media (max-width: 960px) {
+      .workspace { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1rem;
+      display: flex;
+      flex-direction: column;
+    }
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
+    }
+    .card-header h2 {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 600;
+    }
+
+    .video-stage {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #020617;
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    #video {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+    .video-placeholder {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 1.5rem;
+      color: var(--muted);
+      font-size: 0.92rem;
+      gap: 0.4rem;
+    }
+    .video-placeholder.hidden { display: none; }
+
+    .live-meta {
+      margin-top: 0.75rem;
+      padding: 0.65rem 0.75rem;
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.84rem;
+      color: var(--muted);
+      display: grid;
+      gap: 0.3rem;
+    }
+    .live-meta strong { color: var(--text); }
+
+    /* Live Notes side window */
+    .notes-window {
+      max-height: 480px;
+    }
+    .draft-box {
+      padding: 0.65rem 0.75rem;
+      background: var(--panel-alt);
+      border: 1px dashed var(--accent);
+      border-radius: 8px;
+      margin-bottom: 0.75rem;
+      font-size: 0.84rem;
+    }
+    .draft-box .label {
+      font-size: 0.74rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--accent);
+      font-weight: 700;
+      margin-bottom: 0.25rem;
+    }
+    .notes-feed {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+      padding-right: 0.25rem;
+    }
+    .note-item {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.7rem 0.8rem;
+    }
+    .note-item-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 0.5rem;
+      margin-bottom: 0.35rem;
+    }
+    .note-topic {
+      font-weight: 600;
+      font-size: 0.9rem;
+      color: var(--accent);
+    }
+    .note-time {
+      font-size: 0.75rem;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .note-body {
+      margin: 0;
+      font-size: 0.86rem;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      color: var(--text);
+    }
+    .empty-state {
+      color: var(--muted);
+      font-size: 0.86rem;
+      text-align: center;
+      padding: 1.5rem 0.5rem;
+    }
+
+    /* Handwriting / Style Upload Section */
+    .style-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 1rem;
+    }
+    @media (max-width: 860px) {
+      .style-grid { grid-template-columns: 1fr; }
+    }
+    label.field-label {
+      display: block;
+      font-size: 0.83rem;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 0.35rem;
+    }
+    input[type="file"], textarea {
+      width: 100%;
+      background: var(--panel-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.55rem 0.7rem;
+      font-family: inherit;
+      font-size: 0.88rem;
+    }
+    textarea {
+      min-height: 88px;
+      resize: vertical;
+      margin-top: 0.25rem;
+    }
+    .upload-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      margin-top: 0.75rem;
+    }
+    .upload-status {
+      font-size: 0.83rem;
+      color: var(--muted);
+    }
+    .preview-grid {
+      margin-top: 0.6rem;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+      gap: 0.45rem;
+    }
+    .preview-thumb {
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+      font-size: 0.7rem;
+      color: var(--muted);
+    }
+    .preview-thumb img {
+      width: 100%;
+      height: 64px;
+      object-fit: cover;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+    }
+    .preview-thumb span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    pre.style-guide-box {
+      margin: 0;
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.75rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.8rem;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      color: var(--text);
+      max-height: 200px;
+      overflow-y: auto;
+    }
+    .sample-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      margin-top: 0.6rem;
+    }
+    .chip {
+      font-size: 0.76rem;
+      padding: 0.2rem 0.55rem;
+      border-radius: 999px;
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
   </style>
 </head>
 <body>
-  <h1>Focus Notes</h1>
-  <p>Health check result: <span id="status">—</span></p>
-<p>Distracted count: <span id="distractedCount">0</span></p>
-  <button id="startBtn">Start watching</button>
+  <header>
+    <div class="title-group">
+      <h1>Focus Notes</h1>
+    </div>
+    <div class="status-bar">
+      <span class="pill"><span id="healthDot" class="dot"></span> API: <strong id="status">—</strong></span>
+      <span class="pill">Distracted count: <strong id="distractedCount">0</strong></span>
+      <label class="pill" for="speedSelect">
+        Video Speed:
+        <select id="speedSelect">
+          <option value="1">1x</option>
+          <option value="1.5">1.5x</option>
+          <option value="2" selected>2x</option>
+          <option value="2.5">2.5x</option>
+          <option value="3">3x</option>
+        </select>
+      </label>
+      <button id="startBtn">Start watching</button>
+    </div>
+  </header>
 
-  <video id="video" autoplay playsinline style="display:none;"></video>
+  <section class="workspace">
+    <!-- Left: Video / Screen you are watching -->
+    <div class="card">
+      <div class="card-header">
+        <h2>Video / Screen Stream</h2>
+        <span class="pill"><span id="watchDot" class="dot"></span> <span id="watchState">Idle</span></span>
+      </div>
+      <div class="video-stage">
+        <video id="video" autoplay playsinline muted></video>
+        <div id="videoPlaceholder" class="video-placeholder">
+          <strong>No active video stream</strong>
+          <span>Click <em>Start watching</em> to share the video tab or screen you are studying from.</span>
+        </div>
+      </div>
+      <div class="live-meta">
+        <div><strong>Active Topic:</strong> <span id="activeTopic">None yet</span> (<span id="dwellProgress">0s / 20s</span>)</div>
+        <div><strong>Latest Observation:</strong> <span id="latestObservation">Waiting for first capture…</span></div>
+        <div><strong>Latest Transcript:</strong> <span id="latestTranscript">—</span></div>
+      </div>
+    </div>
+
+    <!-- Right: Small live window of model-generated notes -->
+    <div class="card notes-window">
+      <div class="card-header">
+        <h2>Live Generated Notes</h2>
+        <div style="display:flex;align-items:center;gap:0.5rem;">
+          <span class="pill"><span id="liveNotesDot" class="dot live"></span> <span id="notesCount">0</span> notes</span>
+          <button id="refreshNotesBtn" class="secondary" type="button">Refresh</button>
+        </div>
+      </div>
+      <div id="draftBox" class="draft-box">
+        <div class="label">Live Model Buffer</div>
+        <div id="draftContent">Start watching to capture frames every 15s and generate notes in your style.</div>
+      </div>
+      <div id="notesFeed" class="notes-feed">
+        <div class="empty-state">No finalized notes yet. Notes appear here automatically as topics are captured.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Handwriting / Writing Style Upload -->
+  <section class="card">
+    <div class="card-header">
+      <h2>Upload Your Handwriting / Writing Style Sample</h2>
+      <span class="pill">Used by the model for new notes</span>
+    </div>
+    <div class="style-grid">
+      <div>
+        <label class="field-label" for="styleFile">Upload up to 20 handwriting photos (.png, .jpg, .webp) or sample notes (.txt, .md)</label>
+        <input id="styleFile" type="file" accept="image/*,.txt,.md" multiple>
+        <div id="styleSelectionInfo" class="upload-status" style="margin-top:0.35rem;">0 / 20 files selected</div>
+        <div id="stylePreviewGrid" class="preview-grid"></div>
+
+        <label class="field-label" for="styleText" style="margin-top:0.75rem;">Or paste a sample of your writing style</label>
+        <textarea id="styleText" placeholder="e.g. - Imp: gradient descent minimizes loss&#10;- Step 1 -> compute grad&#10;- Step 2 -> update weights (alpha = lr)"></textarea>
+
+        <div class="upload-actions">
+          <button id="uploadStyleBtn" type="button">Upload &amp; Apply Style</button>
+          <span id="uploadStatus" class="upload-status"></span>
+        </div>
+      </div>
+
+      <div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;margin-bottom:0.35rem;">
+          <label class="field-label" style="margin:0;">Active Style Guide (<span id="storedPhotoCount">0 / 20</span> stored photos)</label>
+          <button id="reanalyzeBtn" class="secondary" type="button" style="padding:0.3rem 0.65rem;font-size:0.78rem;">Re-analyze Stored Photos</button>
+        </div>
+        <pre id="styleGuideBox" class="style-guide-box">Loading active style guide…</pre>
+        <div id="storedPhotosGrid" class="preview-grid"></div>
+        <div id="sampleChips" class="sample-chips"></div>
+      </div>
+    </div>
+  </section>
+
   <canvas id="canvas" style="display:none;"></canvas>
 
   <script>
     const startBtn = document.getElementById('startBtn');
     const video = document.getElementById('video');
+    const videoPlaceholder = document.getElementById('videoPlaceholder');
     const canvas = document.getElementById('canvas');
+    const watchDot = document.getElementById('watchDot');
+    const watchState = document.getElementById('watchState');
+
+    let stream = null;
+    let intervalId = null;
+    let recorder = null;
+    let audioRecordingActive = false;
+    let isCapturingFrame = false;
+    const speedSelect = document.getElementById('speedSelect');
+
+    function getCaptureIntervalMs() {
+      const speed = parseFloat(speedSelect.value || '1');
+      return Math.max(2000, Math.round(6000 / speed));
+    }
+
+    function getAudioSliceMs() {
+      const speed = parseFloat(speedSelect.value || '1');
+      return Math.max(2500, Math.round(6000 / speed));
+    }
+
+    function startAudioRecorder(audioTrack) {
+      if (!audioTrack) return;
+      if (recorder && recorder.state !== 'inactive') {
+        try { recorder.stop(); } catch (_) {}
+      }
+      const audioOnlyStream = new MediaStream([audioTrack]);
+      const options = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? { mimeType: 'audio/webm;codecs=opus' }
+        : { mimeType: 'audio/webm' };
+      recorder = new MediaRecorder(audioOnlyStream, options);
+      recorder.ondataavailable = async (e) => {
+        if (e.data && e.data.size > 0) {
+          const base64 = await dataToBase64(e.data);
+          fetch('/audio-capture', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ audio: base64 })
+          })
+            .then(res => res.json())
+            .then(data => {
+              if (data.latest_transcript) {
+                document.getElementById('latestTranscript').textContent = data.latest_transcript;
+              }
+            })
+            .catch(err => console.error('Error posting audio capture:', err));
+        }
+      };
+      recorder.start(getAudioSliceMs());
+    }
+
+    speedSelect.addEventListener('change', () => {
+      if (stream) {
+        if (intervalId) clearInterval(intervalId);
+        intervalId = setInterval(captureFrame, getCaptureIntervalMs());
+        const audioTrack = stream.getAudioTracks()[0];
+        if (audioTrack) startAudioRecorder(audioTrack);
+      }
+    });
+
+    function checkHealth() {
+      fetch('/health')
+        .then(res => res.json())
+        .then(data => {
+          document.getElementById('status').textContent = data.status || 'ok';
+          document.getElementById('healthDot').classList.add('ok');
+        })
+        .catch(() => {
+          document.getElementById('status').textContent = 'error';
+        });
+    }
+
+    function stopWatching() {
+      if (intervalId) {
+        clearInterval(intervalId);
+        intervalId = null;
+      }
+      if (recorder && recorder.state !== 'inactive') {
+        try { recorder.stop(); } catch (_) {}
+      }
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = null;
+      }
+      video.srcObject = null;
+      videoPlaceholder.classList.remove('hidden');
+      watchDot.classList.remove('live');
+      watchState.textContent = 'Idle';
+      startBtn.textContent = 'Start watching';
+      startBtn.classList.remove('danger');
+    }
 
     startBtn.addEventListener('click', async () => {
+      if (stream) {
+        stopWatching();
+        return;
+      }
       try {
-        stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
-        video.srcObject = stream;
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: true,
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true
+          }
+        });
+        // Attach ONLY video tracks to <video> and keep it muted so shared audio never echoes
+        const videoOnlyStream = new MediaStream(stream.getVideoTracks());
+        video.muted = true;
+        video.volume = 0;
+        video.srcObject = videoOnlyStream;
+        videoPlaceholder.classList.add('hidden');
+        watchDot.classList.add('live');
+        watchState.textContent = `Watching (${speedSelect.value}x)`;
+        startBtn.textContent = 'Stop watching';
+        startBtn.classList.add('danger');
+
+        stream.getVideoTracks()[0]?.addEventListener('ended', stopWatching);
+
         video.onloadeddata = () => {
-          // capture every 15 seconds
+          captureFrame();
           if (intervalId) clearInterval(intervalId);
-          intervalId = setInterval(captureFrame, 15000);
+          intervalId = setInterval(captureFrame, getCaptureIntervalMs());
         };
-        // --- Audio recording setup ---
+
         const audioTrack = stream.getAudioTracks()[0];
         audioRecordingActive = !!audioTrack;
         if (audioRecordingActive) {
-          recorder = new MediaRecorder(stream, { mimeType: 'audio/webm', timeSlice: 10000 });
-          recorder.ondataavailable = async (e) => {
-            if (e.data && e.data.size > 0) {
-              const base64 = await dataToBase64(e.data);
-              fetch('/audio-capture', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ audio: base64 })
-              }).then(res => res.json()).then(data => console.log('Audio capture saved:', data))
-                .catch(err => console.error('Error posting audio capture:', err));
-            }
-          };
-          recorder.start();
+          startAudioRecorder(audioTrack);
         }
-        startBtn.textContent = 'Watching…';
       } catch (err) {
         console.error('Screen capture failed:', err);
       }
@@ -67,43 +586,229 @@
     }
 
     function captureFrame() {
+      if (!video.videoWidth || !video.videoHeight || isCapturingFrame) return;
+      isCapturingFrame = true;
       canvas.width = video.videoWidth;
       canvas.height = video.videoHeight;
       const ctx = canvas.getContext('2d');
       ctx.drawImage(video, 0, 0);
-      const dataURL = canvas.toDataURL('image/jpeg', 0.8);
+      const dataURL = canvas.toDataURL('image/jpeg', 0.75);
+      const playback_speed = parseFloat(speedSelect.value || '1');
       fetch('/capture', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image: dataURL })
-      }).then(res => res.json())
-      .then(data => console.log('Capture saved:', data))
-      .catch(err => console.error('Error posting capture:', err));
-    }
-  </script>
-
-<script>
-  // poll for distraction nudge
-  function pollStatus() {
-    fetch('/status')
-      .then(res => res.json())
-      .then(data => {
-        document.getElementById('distractedCount').textContent = data.distracted_count;
-        if (data.nudge) {
-          if (Notification.permission === 'granted') {
-            new Notification('Distraction detected!', { body: 'You seem distracted. Get back on track.' });
-          } else if (Notification.permission !== 'denied') {
-            Notification.requestPermission().then(perm => {
-              if (perm === 'granted') {
-                new Notification('Distraction detected!', { body: 'You seem distracted. Get back on track.' });
-              }
-            });
-          }
-        }
+        body: JSON.stringify({ image: dataURL, playback_speed })
       })
-      .catch(err => console.error('Status fetch failed', err));
-  }
-  setInterval(pollStatus, 15000);
-</script>
+        .then(res => res.json())
+        .then(data => {
+          if (data.analysis) {
+            renderLatestAnalysis(data.analysis);
+          }
+          pollStatus();
+          fetchNotes();
+        })
+        .catch(err => console.error('Error posting capture:', err))
+        .finally(() => {
+          isCapturingFrame = false;
+        });
+    }
+
+    function renderLatestAnalysis(a) {
+      const desc = a.description || 'No description';
+      const state = a.state || 'neutral';
+      document.getElementById('latestObservation').textContent = `[${state}] ${desc}`;
+      if (a.transcript) {
+        document.getElementById('latestTranscript').textContent = a.transcript;
+      }
+      if (a.topic) {
+        document.getElementById('draftContent').textContent =
+          `Analyzing "${a.topic}" (${state}) — ${desc}`;
+      }
+    }
+
+    function pollStatus() {
+      fetch('/status')
+        .then(res => res.json())
+        .then(data => {
+          document.getElementById('distractedCount').textContent = data.distracted_count ?? 0;
+          document.getElementById('activeTopic').textContent = data.active_topic || 'None yet';
+          document.getElementById('dwellProgress').textContent =
+            `${data.active_dwell_seconds ?? 0}s / ${data.min_dwell_seconds ?? 20}s`;
+          if (data.latest_analysis) {
+            renderLatestAnalysis(data.latest_analysis);
+          }
+          if (data.nudge && 'Notification' in window) {
+            if (Notification.permission === 'granted') {
+              new Notification('Distraction detected!', { body: 'You seem distracted. Get back on track.' });
+            } else if (Notification.permission !== 'denied') {
+              Notification.requestPermission().then(perm => {
+                if (perm === 'granted') {
+                  new Notification('Distraction detected!', { body: 'You seem distracted. Get back on track.' });
+                }
+              });
+            }
+          }
+        })
+        .catch(err => console.error('Status fetch failed', err));
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    function fetchNotes() {
+      fetch('/notes')
+        .then(res => res.json())
+        .then(data => {
+          const notes = data.notes || [];
+          document.getElementById('notesCount').textContent = notes.length;
+          const feed = document.getElementById('notesFeed');
+          if (!notes.length) {
+            feed.innerHTML = '<div class="empty-state">No finalized notes yet. Notes appear here automatically as topics are captured.</div>';
+            return;
+          }
+          feed.innerHTML = notes.map(n => `
+            <div class="note-item">
+              <div class="note-item-head">
+                <span class="note-topic">${escapeHtml(n.topic || 'Untitled')}</span>
+                <span class="note-time">${escapeHtml((n.created_at || '').replace('T', ' ').slice(0, 19))}</span>
+              </div>
+              <p class="note-body">${escapeHtml(n.content || '')}</p>
+            </div>
+          `).join('');
+        })
+        .catch(err => console.error('Notes fetch failed:', err));
+    }
+
+    function renderStyleInfo(data) {
+      document.getElementById('styleGuideBox').textContent = data.style_guide || 'No style guide yet.';
+      const photoCount = data.photo_count ?? (data.image_samples || []).length;
+      const maxPhotos = data.max_photos ?? 20;
+      document.getElementById('storedPhotoCount').textContent = `${photoCount} / ${maxPhotos}`;
+
+      const storedGrid = document.getElementById('storedPhotosGrid');
+      const imgSamples = data.image_samples || [];
+      storedGrid.innerHTML = imgSamples.map(name => `
+        <div class="preview-thumb">
+          <img src="/handwriting-samples/${encodeURIComponent(name)}" alt="${escapeHtml(name)}">
+          <span>${escapeHtml(name)}</span>
+        </div>
+      `).join('');
+
+      const chips = document.getElementById('sampleChips');
+      const samples = data.samples || [];
+      chips.innerHTML = samples.map(s => `<span class="chip">${escapeHtml(s)}</span>`).join('');
+    }
+
+    document.getElementById('reanalyzeBtn').addEventListener('click', async () => {
+      const statusEl = document.getElementById('uploadStatus');
+      statusEl.textContent = 'Re-analyzing stored handwriting photos…';
+      try {
+        const res = await fetch('/reanalyze-style', { method: 'POST' });
+        const data = await res.json();
+        renderStyleInfo(data);
+        statusEl.textContent = `Style guide updated from ${data.photo_count ?? 0} stored photo(s).`;
+      } catch (err) {
+        console.error('Reanalyze failed:', err);
+        statusEl.textContent = 'Error re-analyzing stored photos.';
+      }
+    });
+
+    function loadStyle() {
+      fetch('/style')
+        .then(res => res.json())
+        .then(renderStyleInfo)
+        .catch(err => console.error('Style fetch failed:', err));
+    }
+
+    const styleFileInput = document.getElementById('styleFile');
+    const stylePreviewGrid = document.getElementById('stylePreviewGrid');
+    const styleSelectionInfo = document.getElementById('styleSelectionInfo');
+
+    styleFileInput.addEventListener('change', () => {
+      const files = Array.from(styleFileInput.files || []);
+      stylePreviewGrid.innerHTML = '';
+      if (files.length > 20) {
+        styleSelectionInfo.textContent = `Too many files (${files.length}). Max 20 photos allowed.`;
+        styleSelectionInfo.style.color = 'var(--danger)';
+        return;
+      }
+      styleSelectionInfo.style.color = 'var(--muted)';
+      styleSelectionInfo.textContent = `${files.length} / 20 files selected`;
+      files.forEach(file => {
+        const wrap = document.createElement('div');
+        wrap.className = 'preview-thumb';
+        if (file.type.startsWith('image/')) {
+          const img = document.createElement('img');
+          img.src = URL.createObjectURL(file);
+          img.alt = file.name;
+          wrap.appendChild(img);
+        }
+        const label = document.createElement('span');
+        label.textContent = file.name;
+        wrap.appendChild(label);
+        stylePreviewGrid.appendChild(wrap);
+      });
+    });
+
+    document.getElementById('uploadStyleBtn').addEventListener('click', async () => {
+      const selectedFiles = Array.from(styleFileInput.files || []);
+      const text = document.getElementById('styleText').value.trim();
+      const statusEl = document.getElementById('uploadStatus');
+
+      if (!selectedFiles.length && !text) {
+        statusEl.textContent = 'Please select up to 20 handwriting photos/text files or paste sample notes.';
+        return;
+      }
+      if (selectedFiles.length > 20) {
+        statusEl.textContent = 'Maximum 20 photos/files can be uploaded at once.';
+        return;
+      }
+
+      statusEl.textContent = `Uploading ${selectedFiles.length || 1} sample(s) & updating style guide…`;
+      const filesPayload = [];
+      for (const file of selectedFiles) {
+        const content_base64 = await dataToBase64(file);
+        filesPayload.push({ filename: file.name, content_base64 });
+      }
+
+      try {
+        const res = await fetch('/upload-style', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ files: filesPayload, text })
+        });
+        const data = await res.json();
+        if (data.status === 'ok') {
+          statusEl.textContent = `Applied style from ${(data.saved || []).length} sample(s): ${(data.saved || []).join(', ')}`;
+          renderStyleInfo(data);
+          styleFileInput.value = '';
+          document.getElementById('styleText').value = '';
+          stylePreviewGrid.innerHTML = '';
+          styleSelectionInfo.textContent = '0 / 20 files selected';
+        } else {
+          statusEl.textContent = data.message || 'Upload failed.';
+        }
+      } catch (err) {
+        console.error('Style upload failed:', err);
+        statusEl.textContent = 'Error uploading sample style.';
+      }
+    });
+
+    document.getElementById('refreshNotesBtn').addEventListener('click', () => {
+      pollStatus();
+      fetchNotes();
+    });
+
+    checkHealth();
+    pollStatus();
+    fetchNotes();
+    loadStyle();
+    setInterval(pollStatus, 4000);
+    setInterval(fetchNotes, 4000);
+  </script>
 </body>
 </html>
