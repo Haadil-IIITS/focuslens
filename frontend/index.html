@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Focus Notes</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 2rem; }
+    #result { margin-top: 1rem; font-size: 1.2rem; }
+    button { padding: 0.5rem 1rem; font-size: 1rem; }
+  </style>
+</head>
+<body>
+  <h1>Focus Notes</h1>
+  <p>Health check result: <span id="status">—</span></p>
+<p>Distracted count: <span id="distractedCount">0</span></p>
+  <button id="startBtn">Start watching</button>
+
+  <video id="video" autoplay playsinline style="display:none;"></video>
+  <canvas id="canvas" style="display:none;"></canvas>
+
+  <script>
+    const startBtn = document.getElementById('startBtn');
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('canvas');
+
+    startBtn.addEventListener('click', async () => {
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+        video.srcObject = stream;
+        video.onloadeddata = () => {
+          // capture every 15 seconds
+          if (intervalId) clearInterval(intervalId);
+          intervalId = setInterval(captureFrame, 15000);
+        };
+        // --- Audio recording setup ---
+        const audioTrack = stream.getAudioTracks()[0];
+        audioRecordingActive = !!audioTrack;
+        if (audioRecordingActive) {
+          recorder = new MediaRecorder(stream, { mimeType: 'audio/webm', timeSlice: 10000 });
+          recorder.ondataavailable = async (e) => {
+            if (e.data && e.data.size > 0) {
+              const base64 = await dataToBase64(e.data);
+              fetch('/audio-capture', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ audio: base64 })
+              }).then(res => res.json()).then(data => console.log('Audio capture saved:', data))
+                .catch(err => console.error('Error posting audio capture:', err));
+            }
+          };
+          recorder.start();
+        }
+        startBtn.textContent = 'Watching…';
+      } catch (err) {
+        console.error('Screen capture failed:', err);
+      }
+    });
+
+    function dataToBase64(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    function captureFrame() {
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(video, 0, 0);
+      const dataURL = canvas.toDataURL('image/jpeg', 0.8);
+      fetch('/capture', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image: dataURL })
+      }).then(res => res.json())
+      .then(data => console.log('Capture saved:', data))
+      .catch(err => console.error('Error posting capture:', err));
+    }
+  </script>
+
+<script>
+  // poll for distraction nudge
+  function pollStatus() {
+    fetch('/status')
+      .then(res => res.json())
+      .then(data => {
+        document.getElementById('distractedCount').textContent = data.distracted_count;
+        if (data.nudge) {
+          if (Notification.permission === 'granted') {
+            new Notification('Distraction detected!', { body: 'You seem distracted. Get back on track.' });
+          } else if (Notification.permission !== 'denied') {
+            Notification.requestPermission().then(perm => {
+              if (perm === 'granted') {
+                new Notification('Distraction detected!', { body: 'You seem distracted. Get back on track.' });
+              }
+            });
+          }
+        }
+      })
+      .catch(err => console.error('Status fetch failed', err));
+  }
+  setInterval(pollStatus, 15000);
+</script>
+</body>
+</html>
