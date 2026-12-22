@@ -45,6 +45,14 @@ GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 GEMINI_API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
 
+AVAILABLE_WRITING_MODELS = (
+    "nemotron-3.5-lightning-free",
+    "glyph-cluster",
+    "beam-contributor",
+)
+WRITING_MODEL = os.getenv("WRITING_MODEL", "glyph-cluster")
+WRITING_API_URL = os.getenv("WRITING_API_URL", "https://api.glyph-cluster.com/v1/chat/completions")
+
 # 1) Try local Ollama nomic-embed-text first.
 OLLAMA_EMBED_URL = "http://localhost:11434/api/embeddings"
 OLLAMA_EMBED_MODEL = "nomic-embed-text"
@@ -118,6 +126,38 @@ def call_llm(
         raise RuntimeError(f"Glyph API error {resp.status_code}: {resp.text[:200]}")
 
     raise RuntimeError("No working LLM API configured (set GOOGLE_API_KEY or GLYPH_API_KEY).")
+
+
+def call_writing_model(
+    prompt: str,
+    model_name: str | None = None,
+    image_paths: list[str] | None = None,
+) -> str:
+    """Call the configured note-writing model (separate from vision/audio analysis)."""
+    selected_model = model_name or WRITING_MODEL
+    if GLYPH_API_KEY:
+        content: list[dict] | str = prompt
+        if image_paths:
+            content = [{"type": "text", "text": prompt}]
+            for img_p in image_paths:
+                if img_p and os.path.exists(img_p):
+                    with open(img_p, "rb") as f:
+                        b64_img = base64.b64encode(f.read()).decode("utf-8")
+                    ext = Path(img_p).suffix.lower().lstrip(".") or "jpeg"
+                    mime = "jpeg" if ext == "jpg" else ext
+                    content.append({"type": "image_url", "image_url": {"url": f"data:image/{mime};base64,{b64_img}"}})
+        payload = {"model": selected_model, "messages": [{"role": "user", "content": content}], "temperature": 0.2}
+        headers = {"Authorization": f"Bearer {GLYPH_API_KEY}"}
+        try:
+            resp = requests.post(WRITING_API_URL, json=payload, headers=headers, timeout=30)
+            if resp.status_code == 200:
+                return resp.json().get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+            print(f"Writing model '{selected_model}' error {resp.status_code}: {resp.text[:200]}")
+        except Exception as e:
+            print(f"Writing model '{selected_model}' request failed: {e}")
+
+    # Fallback to Gemini if the OpenAI-compatible writing endpoint is not configured/reachable
+    return call_llm(prompt, image_paths=image_paths)
 
 
 def _local_hashed_embedding(text: str, dim: int = 768) -> list[float]:
@@ -961,15 +1001,15 @@ async def audio_capture(request: Request):
     }
 
 
-def _generate_styled_note_sync(
-    old_topic: str,
+def _build_note_prompt(
+    topic: str,
     style_guide: str,
     analysis: dict,
     transcript: str | None = None,
     topic_embedding: list[float] | None = None,
-) -> str:
-    """Generate a styled note using retrieved similar past notes (or static sample_notes fallback)."""
-    emb = topic_embedding if topic_embedding is not None else get_embedding(old_topic)
+) -> tuple[str, int]:
+    """Build the note-generation prompt using retrieved similar notes (or sample_notes fallback)."""
+    emb = topic_embedding if topic_embedding is not None else get_embedding(topic)
     similar_notes = retrieve_similar_notes(emb, top_k=NOTE_RETRIEVAL_TOP_K, min_similarity=NOTE_RETRIEVAL_SIMILARITY_THRESHOLD)
 
     if similar_notes:
@@ -999,8 +1039,6 @@ def _generate_styled_note_sync(
             f"{example_notes[0]}\n\n{example_notes[1]}"
         )
 
-    ref_images = load_handwriting_images(limit=4)
-
     context_lines = []
     if analysis.get("description"):
         context_lines.append(f"Visual observation: {analysis['description']}")
@@ -1008,7 +1046,7 @@ def _generate_styled_note_sync(
         context_lines.append(f"Spoken audio transcript: {transcript}")
     context_block = "\n".join(context_lines) if context_lines else "No extra context."
 
-    prompt = f"""You are writing study notes for the user on the topic "{old_topic}".
+    prompt = f"""You are writing study notes for the user on the topic "{topic}".
 CRITICAL: Strictly imitate the user's exact writing style shown in the style guide, attached handwriting reference photos, and examples below.
 
 Context from video/screen:
@@ -1020,11 +1058,59 @@ Style guide:
 {examples_section}
 
 Write the new note now in the user's exact style:"""
+    return prompt, len(similar_notes)
+
+
+def _generate_styled_note_sync(
+    old_topic: str,
+    style_guide: str,
+    analysis: dict,
+    transcript: str | None = None,
+    topic_embedding: list[float] | None = None,
+    model_name: str | None = None,
+) -> str:
+    """Generate a styled note using WRITING_MODEL (or explicit model_name) without touching vision/audio models."""
+    prompt, _ = _build_note_prompt(old_topic, style_guide, analysis, transcript, topic_embedding)
+    ref_images = load_handwriting_images(limit=4)
     try:
-        return call_llm(prompt, image_paths=ref_images)
+        return call_writing_model(prompt, model_name=model_name or WRITING_MODEL, image_paths=ref_images)
     except Exception as e:
-        print(f"LLM note generation request failed: {e}")
+        print(f"Writing model generation request failed: {e}")
         return f"[Note] {old_topic}: {analysis.get('description') or 'Captured during study session.'}"
+
+
+@app.post("/test-writing-model")
+async def test_writing_model(request: Request):
+    """Compare note generation across all three writing models side by side without saving."""
+    data = await request.json()
+    topic = (data.get("topic") or "").strip()
+    if not topic:
+        raise HTTPException(status_code=400, detail="topic is required")
+
+    analysis = {"description": (data.get("description") or "").strip()}
+    transcript = (data.get("transcript") or "").strip() or None
+    style_guide = await asyncio.to_thread(ensure_style_guide)
+    emb = await asyncio.to_thread(get_embedding, topic)
+    prompt, retrieved_count = await asyncio.to_thread(
+        _build_note_prompt, topic, style_guide, analysis, transcript, emb
+    )
+    ref_images = load_handwriting_images(limit=4)
+
+    async def _run_one(model_id: str) -> tuple[str, str]:
+        try:
+            text = await asyncio.to_thread(call_writing_model, prompt, model_id, ref_images)
+            return model_id, text
+        except Exception as exc:
+            return model_id, f"[Error from {model_id}: {exc}]"
+
+    pairs = await asyncio.gather(*(_run_one(m) for m in AVAILABLE_WRITING_MODELS))
+    return {
+        "status": "ok",
+        "topic": topic,
+        "active_writing_model": WRITING_MODEL,
+        "retrieved_notes_count": retrieved_count,
+        "results": dict(pairs),
+    }
 
 
 @app.post("/capture")

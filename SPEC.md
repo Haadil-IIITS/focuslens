@@ -64,3 +64,7 @@ Feedback & Style Guide Refresh:
 - `PATCH /notes/{id}`: Accepts `{"content": "..."}` to manually edit a generated note's wording or tone. Updates `content` in the `notes` table, sets `was_edited = true` (stored as `1` in SQLite), and records `updated_at`.
 - `POST /style-guide/refresh`: Manually triggers `regenerate_style_guide()`, which pulls the 10 most recently edited notes (`was_edited = true`, ordered by `COALESCE(updated_at, created_at) DESC`) together with up to 5–10 original files from `sample_notes/` and asks the LLM to regenerate and overwrite `style_guide.txt`.
 - When to call `/style-guide/refresh`: Call it periodically or manually after editing several generated notes via `PATCH /notes/{id}` so future note generation adapts to your corrections.
+
+Writing Model Configuration & Comparison:
+- `WRITING_MODEL` (env var or constant in `backend/main.py`, default `"glyph-cluster"`): Separates note-writing model selection from vision/audio analysis (`analyze_image()`, `transcribe_audio_base64()` remain on the vision/audio model). Valid options in `AVAILABLE_WRITING_MODELS`: `"nemotron-3.5-lightning-free"`, `"glyph-cluster"`, and `"beam-contributor"`.
+- `POST /test-writing-model`: Accepts `{"topic": "...", "description": "...", "transcript": "..."}`, reuses Stage 8 similarity-based note retrieval (`retrieve_similar_notes()`), and returns generated notes from all three models side by side (`results` keyed by model name) without saving any of them to SQLite.
