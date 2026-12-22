@@ -7,7 +7,7 @@ import math
 import requests
 import sqlite3
 from pathlib import Path
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -344,7 +344,7 @@ def ensure_style_guide() -> str:
 # SQLite helpers
 # ----------------------------------------------------------------------
 def init_db():
-    """Create the notes table if it does not exist."""
+    """Create the notes table if it does not exist, and ensure feedback columns exist."""
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
     cur.execute(
@@ -354,12 +354,65 @@ def init_db():
             topic TEXT,
             content TEXT,
             created_at TEXT,
-            embedding TEXT
+            embedding TEXT,
+            was_edited INTEGER DEFAULT 0,
+            updated_at TEXT
         )
         """
     )
+    cur.execute("PRAGMA table_info(notes)")
+    cols = {row[1] for row in cur.fetchall()}
+    if "was_edited" not in cols:
+        cur.execute("ALTER TABLE notes ADD COLUMN was_edited INTEGER DEFAULT 0")
+    if "updated_at" not in cols:
+        cur.execute("ALTER TABLE notes ADD COLUMN updated_at TEXT")
     conn.commit()
     conn.close()
+
+
+def regenerate_style_guide() -> dict:
+    """Pull up to 10 most recently edited notes + 5-10 sample_notes/ files and overwrite style_guide.txt."""
+    conn = sqlite3.connect(DB_PATH)
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT topic, content
+        FROM notes
+        WHERE was_edited = 1
+        ORDER BY COALESCE(updated_at, created_at) DESC
+        LIMIT 10
+        """
+    )
+    edited_rows = cur.fetchall()
+    conn.close()
+
+    edited_notes = [
+        f"[Edited note - {topic}]\n{content}" if topic else content
+        for topic, content in edited_rows
+        if content
+    ]
+    sample_notes = [
+        n for n in load_sample_notes(SAMPLE_NOTES_DIR)
+        if not n.startswith("[Uploaded handwritten sample:")
+    ][:10]
+
+    combined = edited_notes + sample_notes
+    if not combined:
+        guide = ensure_style_guide()
+    else:
+        try:
+            guide = generate_style_guide(combined)
+        except Exception as e:
+            print(f"LLM style guide regeneration failed, using local heuristic: {e}")
+            guide = infer_local_style_guide(combined)
+        with open(STYLE_GUIDE_PATH, "w", encoding="utf-8") as f:
+            f.write(guide)
+
+    return {
+        "style_guide": guide,
+        "edited_notes_used": len(edited_notes),
+        "sample_notes_used": len(sample_notes),
+    }
 
 def save_note(topic: str, content: str, embedding: list[float]):
     """Insert a styled note into the SQLite database."""
@@ -706,23 +759,69 @@ async def list_notes():
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
     cur.execute(
-        "SELECT id, topic, content, created_at, embedding FROM notes ORDER BY created_at DESC"
+        "SELECT id, topic, content, created_at, embedding, COALESCE(was_edited, 0), updated_at FROM notes ORDER BY created_at DESC"
     )
     rows = cur.fetchall()
     conn.close()
     notes = []
     for row in rows:
-        note_id, topic, content, created_at, emb_json = row
+        note_id, topic, content, created_at, emb_json, was_edited, updated_at = row
         notes.append(
             {
                 "id": note_id,
                 "topic": topic,
                 "content": content,
                 "created_at": created_at,
+                "updated_at": updated_at,
+                "was_edited": bool(was_edited),
                 "embedding": json.loads(emb_json) if emb_json else None,
             }
         )
     return {"notes": notes}
+
+
+@app.patch("/notes/{note_id}")
+async def update_note(note_id: int, request: Request):
+    """Edit a generated note's content and mark was_edited = true for style feedback."""
+    data = await request.json()
+    new_content = (data.get("content") or "").strip()
+    if not new_content:
+        raise HTTPException(status_code=400, detail="content is required")
+
+    updated_at = datetime.datetime.utcnow().isoformat()
+    conn = sqlite3.connect(DB_PATH)
+    cur = conn.cursor()
+    cur.execute("SELECT id, topic, created_at FROM notes WHERE id = ?", (note_id,))
+    row = cur.fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Note not found")
+
+    _, topic, created_at = row
+    cur.execute(
+        "UPDATE notes SET content = ?, was_edited = 1, updated_at = ? WHERE id = ?",
+        (new_content, updated_at, note_id),
+    )
+    conn.commit()
+    conn.close()
+    return {
+        "status": "ok",
+        "note": {
+            "id": note_id,
+            "topic": topic,
+            "content": new_content,
+            "created_at": created_at,
+            "updated_at": updated_at,
+            "was_edited": True,
+        },
+    }
+
+
+@app.post("/style-guide/refresh")
+async def refresh_style_guide():
+    """Manually trigger regenerate_style_guide() using edited notes + sample_notes/."""
+    result = await asyncio.to_thread(regenerate_style_guide)
+    return {"status": "ok", **result}
 
 
 @app.get("/patterns")

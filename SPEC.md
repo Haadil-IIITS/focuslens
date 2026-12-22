@@ -55,5 +55,12 @@ JSON schema for a saved note:
   "topic": "string",
   "content": "string",
   "created_at": "ISO‑8601 timestamp",
+  "updated_at": "ISO‑8601 timestamp | null",
+  "was_edited": boolean,
   "embedding": [float, ...]
 }
+
+Feedback & Style Guide Refresh:
+- `PATCH /notes/{id}`: Accepts `{"content": "..."}` to manually edit a generated note's wording or tone. Updates `content` in the `notes` table, sets `was_edited = true` (stored as `1` in SQLite), and records `updated_at`.
+- `POST /style-guide/refresh`: Manually triggers `regenerate_style_guide()`, which pulls the 10 most recently edited notes (`was_edited = true`, ordered by `COALESCE(updated_at, created_at) DESC`) together with up to 5–10 original files from `sample_notes/` and asks the LLM to regenerate and overwrite `style_guide.txt`.
+- When to call `/style-guide/refresh`: Call it periodically or manually after editing several generated notes via `PATCH /notes/{id}` so future note generation adapts to your corrections.
