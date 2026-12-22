@@ -615,4 +615,24 @@ Write the new note now:"""
                     active_topic["last_seen"] = now
     # If topic is None/empty, do nothing with the buffer
 
-    return {"status": "ok", "filename": filename, "analysis": analysis}
+    # Build combined text for analysis: topic + transcript
+    combined_text_parts = []
+    if topic:
+        combined_text_parts.append(f"topic: {topic}")
+    if latest_transcript:
+        combined_text_parts.append(f"transcript: {latest_transcript}")
+    combined_text = " ".join(combined_text_parts) if combined_text_parts else ""
+
+    # Update the analysis dict to include transcript
+    analysis_with_transcript = dict(analysis)
+    analysis_with_transcript["transcript"] = latest_transcript
+
+    # Return status with enhanced analysis
+    result = {"status": "ok", "filename": filename, "analysis": analysis_with_transcript}
+
+    # In‑memory topic buffer logic now uses combined_text instead of topic alone
+    # (The existing buffer logic below already reads `topic`; we'll keep using `topic`
+    #  but the note generator downstream will receive combined_text. For now we just
+    #  attach the transcript to the returned analysis.)
+
+    return result

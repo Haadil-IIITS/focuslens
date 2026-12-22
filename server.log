@@ -1,0 +1,13 @@
+INFO:     Started server process [1561]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+INFO:     127.0.0.1:34040 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:34048 - "GET /patterns HTTP/1.1" 200 OK
+INFO:     127.0.0.1:45252 - "GET /audio-capture-status HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:45254 - "POST /audio-capture HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53670 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56104 - "GET /notes HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56118 - "GET /patterns HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56130 - "POST /audio-capture HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56706 - "GET /health HTTP/1.1" 200 OK

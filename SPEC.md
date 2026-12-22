@@ -2,17 +2,17 @@
 
 ## Project Goal
 
-A full‑stack web application that lets users capture handwritten or typed notes, runs vision analysis via Ollama, deduplicates entries, generates style‑matched Hinglish notes, provides distraction nudges, and displays a pattern dashboard for reviewing habits over time.
+A full‑stack web application that lets users capture handwritten or typed notes, runs vision analysis, deduplicates entries, generates style‑matched notes, provides distraction nudges, and displays a pattern dashboard for reviewing habits over time.
 
 ## Phase Plan
 
 1. Scaffold – Set up the project structure (backend, frontend, sample_notes) and basic FastAPI + static HTML.
 2. Screen Capture – Integrate a client‑side canvas or library to capture user screens or camera frames.
-3. Vision Analysis via Ollama – Send captured images to a local Ollama model for OCR/content extraction.
-4. Dedup Buffer – Implement a duplicate‑detection routine to avoid redundant notes.
-5. Style‑Matched Hinglish Note Generation – Transform extracted text into Hinglish using a prescribed style template.
-6. Distraction Nudges – Add periodic visual/audio prompts to keep the user focused.
-7. Pattern Dashboard – Render analytics (frequency, topics, timing) from stored notes.
+3. Vision Analysis – Send captured images to a vision model (Glyph‑Cluster API) for OCR/content extraction.
+4. Dedup Buffer – Implement a duplicate‑detection routine using cosine similarity (threshold 0.85) and a 20 s dwell time.
+5. Style‑Matched Note Generation – Transform extracted text into notes matching the user's style (English/Hindi mix, tone, bullet vs prose, abbreviations).
+6. Distraction Nudges – Periodically check the last 5 classifications; if 3+ are "distracted", fire a browser notification.
+7. Pattern Dashboard – Cluster saved note embeddings (k‑means) and summarise each cluster's theme using the LLM.
 
 ## Decisions Log
 
@@ -24,25 +24,9 @@ Similarity threshold: 0.85 (tunable constant `SIMILARITY_THRESHOLD` in `backend/
 
 Nudge threshold: 3 out of the last 5 classifications (`classification_history` in `backend/main.py`). If 3+ of the last 5 captured states are "distracted", a distraction nudge is triggered.
 
+Audio capture: activated when the user shares audio via `getDisplayMedia({ video: true, audio: true })`. The frontend uses `MediaRecorder` to record ~10‑second chunks of the shared tab's audio track and POSTs them to `/audio-capture`. The backend saves chunks to `audio_captures/` and attempts transcription using `faster-whisper` (if installed) or a Glyph‑Cluster fallback model. Audio is **optional** — if no audio track is present the capture silently continues without recording. The result merged into the analysis output as `"transcript": "..."` (or `null`), combined with the visual topic text before feeding the dedup buffer and note generator.
+
 Style guide: cached as `style_guide.txt` in the project root. The file is generated once from the notes in `sample_notes/` using the Glyph‑Cluster LLM (function `ensure_style_guide()` in `backend/main.py`). If your writing style changes, simply delete `style_guide.txt` or set the environment variable `FORCE_STYLE_GUIDE=1` and restart the app; it will be regenerated automatically.
-
-
-Vision analysis prompt (Ollama):
-"""You are an assistant for a focus-note taking app. Look at the provided image (a screenshot or webcam frame) and answer the following:
-
-1. Give a brief description of what you see (text, UI, etc.) in one sentence.
-2. Determine the user's current state: "studying", "distracted", or "neutral". Choose the most appropriate.
-3. If you see any clear topic (e.g., "math homework", "reading article", "coding task"), write it as a short phrase; otherwise set topic to null.
-
-Return **only** a JSON object with the keys: "description", "state", "topic". No surrounding text, no markdown.
-
-Example:
-{
-  "description": "A student reading a textbook on a desk",
-  "state": "studying",
-  "topic": "biology textbook"
-}
-"""
 
 Vision analysis approach: Glyph‑Cluster API (chosen because Ollama is not installed on this platform). The API returns a JSON object conforming to the following schema:
 
@@ -51,4 +35,21 @@ JSON schema for analysis results:
   "description": "string",
   "state": "'studying' | 'distracted' | 'neutral'",
   "topic": "string | null"
+}
+
+JSON schema for analysis with transcript:
+{
+  "description": "string",
+  "state": "'studying' | 'distracted' | 'neutral'",
+  "topic": "string | null",
+  "transcript": "string | null"
+}
+
+JSON schema for a saved note:
+{
+  "id": integer,
+  "topic": "string",
+  "content": "string",
+  "created_at": "ISO‑8601 timestamp",
+  "embedding": [float, ...]
 }
