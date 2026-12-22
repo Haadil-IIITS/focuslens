@@ -41,10 +41,10 @@ USE_FASTER_WHISPER = True  # set False if faster-whisper not available or too sl
 # ----------------------------------------------------------------------
 # Embedding & LLM model selection
 # ----------------------------------------------------------------------
-GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY", "")
+# Gemini is used ONLY for diagrammatic representation (note illustrations),
+# never for per-frame vision analysis, note writing, or transcription.
+# Those go through Glyph-Cluster (see call_llm / call_writing_model below).
 GOOGLE_AI_API_KEY = os.getenv("GOOGLE_AI_API_KEY", "")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-GEMINI_API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
 GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image")
 GEMINI_IMAGE_API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_IMAGE_MODEL}:generateContent"
 ILLUSTRATIONS_DIR = "illustrations"
@@ -80,66 +80,42 @@ def call_llm(
     prompt: str,
     image_path: str | None = None,
     image_paths: list[str] | None = None,
-    audio_b64: str | None = None,
 ) -> str:
-    """Call Gemini (via GOOGLE_API_KEY) first, falling back to Glyph-Cluster if configured."""
+    """Call Glyph-Cluster for vision/text analysis.
+
+    Gemini is deliberately NOT used here: it is reserved for diagrammatic
+    representation only (see generate_illustration /
+    _decide_visual_and_generate_illustration). Per-frame image analysis
+    must never burn Gemini quota.
+    """
+    if not GLYPH_API_KEY:
+        raise RuntimeError(
+            "No vision/text LLM configured (set GLYPH_API_KEY). "
+            "Gemini is reserved for diagram illustrations only."
+        )
+
     all_images: list[str] = []
     if image_path:
         all_images.append(image_path)
     if image_paths:
         all_images.extend(image_paths)
 
-    if GOOGLE_API_KEY:
-        parts: list[dict] = [{"text": prompt}]
+    content: list[dict] | str = prompt
+    if all_images:
+        content = [{"type": "text", "text": prompt}]
         for img_p in all_images:
             if img_p and os.path.exists(img_p):
                 with open(img_p, "rb") as f:
                     b64_img = base64.b64encode(f.read()).decode("utf-8")
                 ext = Path(img_p).suffix.lower().lstrip(".") or "jpeg"
-                mime = "image/jpeg" if ext in {"jpg", "jpeg"} else f"image/{ext}"
-                parts.append({"inlineData": {"mimeType": mime, "data": b64_img}})
-        if audio_b64:
-            parts.append({"inlineData": {"mimeType": "audio/webm", "data": audio_b64}})
-        payload = {
-            "contents": [{"parts": parts}],
-            "generationConfig": {"temperature": 0.2},
-        }
-        try:
-            resp = requests.post(f"{GEMINI_API_URL}?key={GOOGLE_API_KEY}", json=payload, timeout=45)
-            if resp.status_code == 200:
-                candidates = resp.json().get("candidates", [])
-                if candidates:
-                    text_parts = [
-                        p.get("text", "")
-                        for p in candidates[0].get("content", {}).get("parts", [])
-                        if p.get("text")
-                    ]
-                    if text_parts:
-                        return "\n".join(text_parts).strip()
-            else:
-                print(f"Gemini API error {resp.status_code}: {resp.text[:300]}")
-        except Exception as e:
-            print(f"Gemini API request failed: {e}")
-
-    if GLYPH_API_KEY:
-        content: list[dict] | str = prompt
-        if all_images:
-            content = [{"type": "text", "text": prompt}]
-            for img_p in all_images:
-                if img_p and os.path.exists(img_p):
-                    with open(img_p, "rb") as f:
-                        b64_img = base64.b64encode(f.read()).decode("utf-8")
-                    ext = Path(img_p).suffix.lower().lstrip(".") or "jpeg"
-                    mime = "jpeg" if ext == "jpg" else ext
-                    content.append({"type": "image_url", "image_url": {"url": f"data:image/{mime};base64,{b64_img}"}})
-        payload = {"model": VISION_MODEL, "messages": [{"role": "user", "content": content}], "temperature": 0}
-        headers = {"Authorization": f"Bearer {GLYPH_API_KEY}"}
-        resp = requests.post(VISION_ANALYSIS_API, json=payload, headers=headers, timeout=30)
-        if resp.status_code == 200:
-            return resp.json().get("choices", [{}])[0].get("message", {}).get("content", "").strip()
-        raise RuntimeError(f"Glyph API error {resp.status_code}: {resp.text[:200]}")
-
-    raise RuntimeError("No working LLM API configured (set GOOGLE_API_KEY or GLYPH_API_KEY).")
+                mime = "jpeg" if ext == "jpg" else ext
+                content.append({"type": "image_url", "image_url": {"url": f"data:image/{mime};base64,{b64_img}"}})
+    payload = {"model": VISION_MODEL, "messages": [{"role": "user", "content": content}], "temperature": 0}
+    headers = {"Authorization": f"Bearer {GLYPH_API_KEY}"}
+    resp = requests.post(VISION_ANALYSIS_API, json=payload, headers=headers, timeout=30)
+    if resp.status_code == 200:
+        return resp.json().get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+    raise RuntimeError(f"Glyph API error {resp.status_code}: {resp.text[:200]}")
 
 
 def call_writing_model(
@@ -170,7 +146,8 @@ def call_writing_model(
         except Exception as e:
             print(f"Writing model '{selected_model}' request failed: {e}")
 
-    # Fallback to Gemini if the OpenAI-compatible writing endpoint is not configured/reachable
+    # Fall back to the Glyph vision/text model. Never Gemini: that is
+    # reserved for diagram illustrations only.
     return call_llm(prompt, image_paths=image_paths)
 
 
@@ -699,18 +676,7 @@ def transcribe_audio_base64(audio_b64: str) -> str | None:
         except Exception as e:
             print(f"faster-whisper transcription failed: {e}")
 
-    # Fallback: use Gemini multimodal audio transcription if GOOGLE_API_KEY is available
-    if GOOGLE_API_KEY:
-        try:
-            text = call_llm(
-                "Transcribe the spoken audio in this clip concisely. Return only the spoken text, or empty string if silent.",
-                audio_b64=audio_b64,
-            )
-            if text:
-                return text.strip()
-        except Exception as e:
-            print(f"Gemini audio transcription failed: {e}")
-
+    # No Gemini transcription fallback: Gemini is for diagram illustrations only.
     # Fallback: use Glyph‑Cluster API (which supports audio transcription)
     if GLYPH_API_KEY:
         try:
@@ -757,7 +723,11 @@ Example:
 """
 
 def analyze_image(image_path: str) -> dict:
-    """Send an image to the vision LLM (Gemini or Glyph) and return parsed JSON."""
+    """Send an image to the Glyph vision LLM and return parsed JSON.
+
+    Gemini is not used for per-frame images; it is reserved for
+    diagrammatic representation (note illustrations) only.
+    """
     try:
         content = call_llm(VISION_PROMPT, image_path=image_path)
     except Exception as e:
