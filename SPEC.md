@@ -63,6 +63,7 @@ JSON schema for a saved note:
   "created_at": "ISO‑8601 timestamp",
   "updated_at": "ISO‑8601 timestamp | null",
   "was_edited": boolean,
+  "illustration_path": "string | null",
   "embedding": [float, ...]
 }
 
@@ -75,11 +76,13 @@ Writing Model Configuration & Comparison:
 - `WRITING_MODEL` (env var or constant in `backend/main.py`, default `"glyph-cluster"`): Separates note-writing model selection from vision/audio analysis (`analyze_image()`, `transcribe_audio_base64()` remain on the vision/audio model). Valid options in `AVAILABLE_WRITING_MODELS`: `"nemotron-3.5-lightning-free"`, `"glyph-cluster"`, and `"beam-contributor"`.
 - `POST /test-writing-model`: Accepts `{"topic": "...", "description": "...", "transcript": "..."}`, reuses Stage 8 similarity-based note retrieval (`retrieve_similar_notes()`), and returns generated notes from all three models side by side (`results` keyed by model name) without saving any of them to SQLite.
 
-Floating Draggable Notes Panel:
-- Self-contained frontend component (`#floatingNotePanel` + isolated IIFE `<script>`) in `frontend/index.html`, styled as a fixed-position compact card (`300px` wide, default top-right).
-- Draggable anywhere on screen via plain JS `mousedown` / `mousemove` / `mouseup` listeners on `#floatingNoteHeader` (no external libraries).
-- Includes a minimize/collapse toggle button (`#floatingNoteToggle`) so it does not block the lecture video when not needed.
-- Polling endpoint: `GET /notes?latest=true` (added to `backend/main.py` using `ORDER BY created_at DESC LIMIT 1`, returning `{"note": <latest_or_null>, "notes": [...]}`). The panel polls this endpoint every `12` seconds and displays the latest note's topic, timestamp, text content, and optional `diagram` field if present.
+Floating Notes Panel (Document Picture-in-Picture with In-Page Fallback):
+- Self-contained frontend component (`#floatingNotePanel` + isolated IIFE `<script>`) in `frontend/index.html`.
+- Cross-tab visibility via **Document Picture-in-Picture API**: clicking **"Pop out notes"** (`#popOutNotesBtn`) calls `documentPictureInPicture.requestWindow({ width: 320, height: 400 })`, copies all stylesheets (Google Fonts, KaTeX CSS) and `<style>` blocks into the PiP window's document, and moves `#floatingNotePanel` into the always-on-top PiP window so it stays visible across all tabs (including YouTube or other apps).
+- Window positioning and closing are handled natively by the OS/browser PiP window; the internal minimize/collapse toggle (`#floatingNoteToggle`) remains available inside it.
+- Cross-tab drag-and-drop: `#floatingNoteBody` supports HTML5 `dragstart` (`text/plain` and `text/markdown`) so note content can be dragged straight from the PiP window (or fallback panel) into other apps/tabs.
+- Fallback for unsupported browsers: feature-detects `'documentPictureInPicture' in window`. On browsers without Document PiP (e.g., Firefox/Safari), `#popOutNotesBtn` is disabled (`"PiP unavailable"`) and the panel falls back to the in-page fixed-position card (`300px` wide, default top-right) with plain JS `mousedown` / `mousemove` / `mouseup` dragging on `#floatingNoteHeader`.
+- Polling endpoint: `GET /notes?latest=true` (added to `backend/main.py` using `ORDER BY created_at DESC LIMIT 1`, returning `{"note": <latest_or_null>, "notes": [...]}`). The panel polls every `12` seconds from the active window context (the PiP window's own `setInterval`/`fetch` when popped out) and returns cleanly to the main page on PiP `pagehide`.
 
 Math Rendering (KaTeX):
 - Added KaTeX (`0.16.11`) CSS, core JS, and the `auto-render` extension via jsDelivr CDN in `frontend/index.html` (frontend-only, no backend changes).
@@ -89,3 +92,12 @@ Paper-Page Note Styling:
 - Individual notes in both the main dashboard (`.note-item`) and the floating draggable notes panel (`#floatingNoteBody`) render in a paper-page visual style: warm cream/off-white background (`--paper-bg`: `#f3ecdd` in dark mode, `#fbf7ef` in light mode), subtle horizontal ruled lines via `repeating-linear-gradient`, and a soft drop shadow.
 - Fonts loaded via Google Fonts: **`Caveat`** (weights `600`, `700`) for handwritten-style note headings (`.note-topic`, `#floatingNoteTopic`), and **`Lora`** (serif, weights `400`, `600`) for readable body text.
 - Inline math (KaTeX) and optional diagram blocks (`.note-diagram`, `#floatingNoteDiagram`) have transparent backgrounds and no borders so they blend directly into the ruled paper page. Purely visual/CSS with no backend changes.
+
+Optional Note Illustrations (Google AI Studio / Gemini Image API):
+- Environment variable: `GOOGLE_AI_API_KEY` (never hardcoded or committed; placeholder included in `.env.example`). Optional model override: `GEMINI_IMAGE_MODEL` (default `"gemini-2.5-flash-image"`).
+- Illustration-prompt generation step (`_decide_visual_and_generate_illustration()` in `backend/main.py`): after a note's text content is finalized, the LLM chooses `"none"` (purely narrative/abstract topics), `"mermaid"` (exact structural relationships), or `"illustration"` (conceptual/visual diagrams). Only when `"illustration"` is chosen does it draft a short sketch prompt and send it to Gemini's image generation API styled as `"simple, minimal black-and-white line sketch, hand-drawn aesthetic, matching handwritten study notes — not a photorealistic or glossy AI-generated look."`
+- Storage & DB column: generated images are saved under `backend/illustrations/` (served at `/illustrations/<filename>`) and linked via the new `illustration_path` column on the `notes` table. If `GOOGLE_AI_API_KEY` is unset or generation fails, the note still saves normally with `illustration_path = null`.
+- Frontend display: rendered inline inside both `.note-item` and `#floatingNoteBody` with `mix-blend-mode: multiply` and no borders so black-and-white line sketches blend directly into the ruled paper card.
+- Standalone test helper & endpoint (for verifying connection and output quality before wiring into `/capture`):
+  - `generate_illustration(prompt_text)` in `backend/main.py`: reads `GOOGLE_AI_API_KEY` from `os.environ` (raises a clear `RuntimeError` if unset), calls Gemini's image generation API (`GEMINI_IMAGE_MODEL`, default `gemini-2.5-flash-image`), and returns raw image `bytes`.
+  - `POST /test-illustration`: accepts `{"prompt": "..."}`, wraps it automatically with `"Simple, minimal black-and-white line sketch, hand-drawn aesthetic, matching handwritten study notes — not photorealistic, not glossy, not a typical AI-generated look. Clean lines only."`, saves the output to `backend/test_illustrations/test_illustration_<timestamp>.png`, and returns `{"status": "ok", "file_path": ..., "bytes": ...}`.

@@ -42,8 +42,22 @@ USE_FASTER_WHISPER = True  # set False if faster-whisper not available or too sl
 # Embedding & LLM model selection
 # ----------------------------------------------------------------------
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY", "")
+GOOGLE_AI_API_KEY = os.getenv("GOOGLE_AI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 GEMINI_API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image")
+GEMINI_IMAGE_API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_IMAGE_MODEL}:generateContent"
+ILLUSTRATIONS_DIR = "illustrations"
+TEST_ILLUSTRATIONS_DIR = "test_illustrations"
+TEST_ILLUSTRATION_STYLE = (
+    "Simple, minimal black-and-white line sketch, hand-drawn aesthetic, "
+    "matching handwritten study notes — not photorealistic, not glossy, "
+    "not a typical AI-generated look. Clean lines only."
+)
+ILLUSTRATION_STYLE_SUFFIX = (
+    "simple, minimal black-and-white line sketch, hand-drawn aesthetic, "
+    "matching handwritten study notes — not a photorealistic or glossy AI-generated look."
+)
 
 AVAILABLE_WRITING_MODELS = (
     "nemotron-3.5-lightning-free",
@@ -407,7 +421,8 @@ def init_db():
             created_at TEXT,
             embedding TEXT,
             was_edited INTEGER DEFAULT 0,
-            updated_at TEXT
+            updated_at TEXT,
+            illustration_path TEXT
         )
         """
     )
@@ -417,6 +432,8 @@ def init_db():
         cur.execute("ALTER TABLE notes ADD COLUMN was_edited INTEGER DEFAULT 0")
     if "updated_at" not in cols:
         cur.execute("ALTER TABLE notes ADD COLUMN updated_at TEXT")
+    if "illustration_path" not in cols:
+        cur.execute("ALTER TABLE notes ADD COLUMN illustration_path TEXT")
     conn.commit()
     conn.close()
 
@@ -465,18 +482,135 @@ def regenerate_style_guide() -> dict:
         "sample_notes_used": len(sample_notes),
     }
 
-def save_note(topic: str, content: str, embedding: list[float]):
+def save_note(
+    topic: str,
+    content: str,
+    embedding: list[float],
+    illustration_path: str | None = None,
+):
     """Insert a styled note into the SQLite database."""
     emb_json = json.dumps(embedding)
     created = datetime.datetime.utcnow().isoformat()
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
     cur.execute(
-        "INSERT INTO notes (topic, content, created_at, embedding) VALUES (?, ?, ?, ?)",
-        (topic, content, created, emb_json),
+        "INSERT INTO notes (topic, content, created_at, embedding, illustration_path) VALUES (?, ?, ?, ?, ?)",
+        (topic, content, created, emb_json, illustration_path),
     )
     conn.commit()
     conn.close()
+
+
+def generate_illustration(prompt_text: str) -> bytes:
+    """Call Google AI Studio's Gemini image generation API using GOOGLE_AI_API_KEY and return image bytes."""
+    api_key = os.environ.get("GOOGLE_AI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError(
+            "GOOGLE_AI_API_KEY environment variable is not set. "
+            "Export GOOGLE_AI_API_KEY before calling generate_illustration()."
+        )
+    if not (prompt_text or "").strip():
+        raise ValueError("prompt_text must not be empty.")
+
+    payload = {
+        "contents": [{"parts": [{"text": prompt_text.strip()}]}],
+        "generationConfig": {"responseModalities": ["IMAGE"]},
+    }
+    resp = requests.post(
+        f"{GEMINI_IMAGE_API_URL}?key={api_key}",
+        json=payload,
+        timeout=60,
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(f"Gemini image API error {resp.status_code}: {resp.text[:400]}")
+
+    candidates = resp.json().get("candidates", [])
+    for cand in candidates:
+        for part in cand.get("content", {}).get("parts", []):
+            inline = part.get("inlineData") or part.get("inline_data")
+            if inline and inline.get("data"):
+                return base64.b64decode(inline["data"])
+
+    raise RuntimeError(f"Gemini image API returned no image data: {resp.text[:400]}")
+
+
+def _decide_visual_and_generate_illustration(topic: str, note_content: str) -> str | None:
+    """Optionally generate a hand-drawn style sketch via Gemini when visually helpful.
+
+    Reuses the same visual-suitability decision as Mermaid diagrams:
+    - 'none': purely narrative/abstract topic -> skip
+    - 'mermaid': exact structural relationships -> skip image generation
+    - 'illustration': conceptual/visual diagram -> generate via Gemini image API
+
+    Returns the served URL path (e.g. '/illustrations/...') or None on skip/missing key/error.
+    """
+    if not GOOGLE_AI_API_KEY:
+        return None
+
+    decision_prompt = f"""Decide whether the following study note genuinely benefits from a visual diagram/sketch.
+
+Topic: {topic}
+Note:
+{note_content}
+
+Rules:
+- Choose "none" for purely narrative/conversational topics with nothing concrete to draw.
+- Choose "mermaid" when exact structural relationships/flowcharts are best represented as text-based Mermaid syntax.
+- Choose "illustration" when a simple labeled hand-drawn conceptual sketch or visual diagram would meaningfully help explain the topic.
+
+Return **only** a JSON object with keys:
+- "choice": "none" | "mermaid" | "illustration"
+- "prompt": short visual description of the diagram/sketch (empty string if choice is not "illustration").
+No markdown fences, no extra commentary.
+"""
+    try:
+        raw = call_llm(decision_prompt)
+        cleaned = raw.strip()
+        if cleaned.startswith("```"):
+            cleaned = cleaned.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+        decision = json.loads(cleaned, strict=False)
+        if decision.get("choice") != "illustration":
+            return None
+        base_prompt = (decision.get("prompt") or "").strip()
+        if not base_prompt:
+            return None
+    except Exception as e:
+        print(f"Illustration decision failed for '{topic}': {e}")
+        return None
+
+    full_prompt = f"{base_prompt}. Style: {ILLUSTRATION_STYLE_SUFFIX}"
+    payload = {
+        "contents": [{"parts": [{"text": full_prompt}]}],
+        "generationConfig": {"responseModalities": ["IMAGE"]},
+    }
+    try:
+        resp = requests.post(
+            f"{GEMINI_IMAGE_API_URL}?key={GOOGLE_AI_API_KEY}",
+            json=payload,
+            timeout=45,
+        )
+        if resp.status_code != 200:
+            print(f"Gemini image API error {resp.status_code}: {resp.text[:300]}")
+            return None
+        candidates = resp.json().get("candidates", [])
+        for cand in candidates:
+            for part in cand.get("content", {}).get("parts", []):
+                inline = part.get("inlineData") or part.get("inline_data")
+                if not inline or not inline.get("data"):
+                    continue
+                mime = inline.get("mimeType") or inline.get("mime_type") or "image/png"
+                ext = "jpg" if "jpeg" in mime or "jpg" in mime else "png"
+                img_bytes = base64.b64decode(inline["data"])
+                os.makedirs(ILLUSTRATIONS_DIR, exist_ok=True)
+                stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+                fname = f"illustration_{stamp}.{ext}"
+                out_path = os.path.join(ILLUSTRATIONS_DIR, fname)
+                with open(out_path, "wb") as f:
+                    f.write(img_bytes)
+                return f"/illustrations/{fname}"
+    except Exception as e:
+        print(f"Illustration generation failed for '{topic}': {e}")
+    return None
 
 
 def retrieve_similar_notes(
@@ -810,7 +944,7 @@ async def list_notes(latest: bool = False):
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
     query = (
-        "SELECT id, topic, content, created_at, embedding, COALESCE(was_edited, 0), updated_at "
+        "SELECT id, topic, content, created_at, embedding, COALESCE(was_edited, 0), updated_at, illustration_path "
         "FROM notes ORDER BY created_at DESC"
     )
     if latest:
@@ -820,7 +954,7 @@ async def list_notes(latest: bool = False):
     conn.close()
     notes = []
     for row in rows:
-        note_id, topic, content, created_at, emb_json, was_edited, updated_at = row
+        note_id, topic, content, created_at, emb_json, was_edited, updated_at, illustration_path = row
         notes.append(
             {
                 "id": note_id,
@@ -829,6 +963,7 @@ async def list_notes(latest: bool = False):
                 "created_at": created_at,
                 "updated_at": updated_at,
                 "was_edited": bool(was_edited),
+                "illustration_path": illustration_path,
                 "embedding": json.loads(emb_json) if emb_json else None,
             }
         )
@@ -1135,6 +1270,35 @@ async def test_writing_model(request: Request):
     }
 
 
+@app.post("/test-illustration")
+async def test_illustration(request: Request):
+    """Standalone test endpoint: generate a hand-drawn style sketch via Gemini and save to test_illustrations/."""
+    data = await request.json()
+    raw_prompt = (data.get("prompt") or "").strip()
+    if not raw_prompt:
+        raise HTTPException(status_code=400, detail="prompt is required")
+
+    wrapped_prompt = f"{raw_prompt}. {TEST_ILLUSTRATION_STYLE}"
+    try:
+        img_bytes = await asyncio.to_thread(generate_illustration, wrapped_prompt)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    os.makedirs(TEST_ILLUSTRATIONS_DIR, exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    fname = f"test_illustration_{stamp}.png"
+    out_path = os.path.join(TEST_ILLUSTRATIONS_DIR, fname)
+    with open(out_path, "wb") as f:
+        f.write(img_bytes)
+
+    return {
+        "status": "ok",
+        "file_path": os.path.abspath(out_path),
+        "bytes": len(img_bytes),
+        "prompt_used": wrapped_prompt,
+    }
+
+
 @app.post("/capture")
 async def capture(request: Request):
     data = await request.json()
@@ -1188,7 +1352,10 @@ async def capture(request: Request):
                 styled_note = await asyncio.to_thread(
                     _generate_styled_note_sync, topic, style_guide, analysis, latest_transcript, emb
                 )
-                save_note(topic, styled_note, emb)
+                illustration_path = await asyncio.to_thread(
+                    _decide_visual_and_generate_illustration, topic, styled_note
+                )
+                save_note(topic, styled_note, emb, illustration_path)
                 print(f"INITIAL NOTE SAVED: {styled_note}")
         else:
             sim = cosine_similarity(active_topic["embedding"], emb)
@@ -1202,7 +1369,10 @@ async def capture(request: Request):
                         _generate_styled_note_sync, active_topic["topic"], style_guide, analysis, latest_transcript, emb
                     )
                     new_emb = await asyncio.to_thread(get_embedding, active_topic["topic"])
-                    save_note(active_topic["topic"], styled_note, new_emb)
+                    illustration_path = await asyncio.to_thread(
+                        _decide_visual_and_generate_illustration, active_topic["topic"], styled_note
+                    )
+                    save_note(active_topic["topic"], styled_note, new_emb, illustration_path)
                     active_topic["last_note_saved_at"] = now
                     active_topic["last_description"] = new_desc
                     print(f"INCREMENTAL NOTE SAVED: {styled_note}")
@@ -1215,7 +1385,10 @@ async def capture(request: Request):
                     styled_note = await asyncio.to_thread(
                         _generate_styled_note_sync, old_topic, style_guide, analysis, latest_transcript, new_emb
                     )
-                    save_note(old_topic, styled_note, new_emb)
+                    illustration_path = await asyncio.to_thread(
+                        _decide_visual_and_generate_illustration, old_topic, styled_note
+                    )
+                    save_note(old_topic, styled_note, new_emb, illustration_path)
                     print(f"STYLED NOTE SAVED: {styled_note}")
 
                 active_topic = {
@@ -1230,7 +1403,10 @@ async def capture(request: Request):
                     styled_note = await asyncio.to_thread(
                         _generate_styled_note_sync, topic, style_guide, analysis, latest_transcript, emb
                     )
-                    save_note(topic, styled_note, emb)
+                    illustration_path = await asyncio.to_thread(
+                        _decide_visual_and_generate_illustration, topic, styled_note
+                    )
+                    save_note(topic, styled_note, emb, illustration_path)
                     print(f"TOPIC SWITCH NOTE SAVED: {styled_note}")
     # If topic is None/empty, do nothing with the buffer
 
@@ -1269,6 +1445,10 @@ async def capture(request: Request):
 HANDWRITING_DIR_PATH = Path(__file__).resolve().parent / HANDWRITING_SAMPLES_DIR
 HANDWRITING_DIR_PATH.mkdir(parents=True, exist_ok=True)
 app.mount("/handwriting-samples", StaticFiles(directory=str(HANDWRITING_DIR_PATH)), name="handwriting_samples")
+
+ILLUSTRATIONS_DIR_PATH = Path(__file__).resolve().parent / ILLUSTRATIONS_DIR
+ILLUSTRATIONS_DIR_PATH.mkdir(parents=True, exist_ok=True)
+app.mount("/illustrations", StaticFiles(directory=str(ILLUSTRATIONS_DIR_PATH)), name="illustrations")
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 if FRONTEND_DIR.is_dir():

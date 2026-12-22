@@ -300,6 +300,16 @@
       overflow-x: auto;
       color: var(--paper-ink);
     }
+    .note-illustration,
+    #floatingNoteIllustration {
+      display: block;
+      max-width: 100%;
+      height: auto;
+      margin: 0.55rem auto 0;
+      border: none;
+      background: transparent;
+      mix-blend-mode: multiply;
+    }
     .note-item .katex,
     .note-item .katex-display,
     #floatingNoteBody .katex,
@@ -756,6 +766,7 @@
               </div>
               <p class="note-body">${escapeHtml(n.content || '')}</p>
               ${n.diagram ? `<pre class="note-diagram">${escapeHtml(n.diagram)}</pre>` : ''}
+              ${n.illustration_path ? `<img class="note-illustration" src="${escapeHtml(n.illustration_path)}" alt="Illustration for ${escapeHtml(n.topic || 'note')}">` : ''}
             </div>
           `).join('');
           window.renderFocusMath(feed);
@@ -926,6 +937,54 @@
       color: #38bdf8;
       letter-spacing: 0.02em;
     }
+    #floatingNotePanel.in-pip {
+      position: static;
+      width: 100%;
+      max-width: 100%;
+      height: 100vh;
+      border: none;
+      border-radius: 0;
+      box-shadow: none;
+      display: flex;
+      flex-direction: column;
+    }
+    #floatingNotePanel.in-pip #floatingNoteHeader {
+      cursor: default;
+    }
+    #floatingNotePanel.in-pip #floatingNoteBody {
+      flex: 1;
+      max-height: none;
+    }
+    #floatingNotePanel.in-pip #popOutNotesBtn {
+      display: none;
+    }
+    #floatingNoteHeaderActions {
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
+    }
+    #popOutNotesBtn {
+      background: #0ea5e9;
+      color: #082f49;
+      border: none;
+      border-radius: 6px;
+      padding: 0.18rem 0.5rem;
+      font-size: 0.72rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    #popOutNotesBtn:hover { background: #38bdf8; }
+    #popOutNotesBtn:disabled {
+      background: #334155;
+      color: #94a3b8;
+      cursor: not-allowed;
+    }
+    #floatingNoteBody[draggable="true"] {
+      cursor: grab;
+    }
+    #floatingNoteBody[draggable="true"]:active {
+      cursor: grabbing;
+    }
     #floatingNoteToggle {
       background: #1e293b;
       color: #f1f5f9;
@@ -1002,15 +1061,19 @@
   <div id="floatingNotePanel" role="region" aria-label="Latest generated note">
     <div id="floatingNoteHeader">
       <span id="floatingNoteTitle">Latest Note</span>
-      <button id="floatingNoteToggle" type="button" aria-expanded="true" title="Collapse or expand">−</button>
+      <div id="floatingNoteHeaderActions">
+        <button id="popOutNotesBtn" type="button" title="Open notes in an always-on-top Picture-in-Picture window">Pop out notes</button>
+        <button id="floatingNoteToggle" type="button" aria-expanded="true" title="Collapse or expand">−</button>
+      </div>
     </div>
-    <div id="floatingNoteBody">
+    <div id="floatingNoteBody" draggable="true" title="Drag note text to another app or tab">
       <div id="floatingNoteMeta">
         <span id="floatingNoteTopic">Waiting for notes…</span>
         <span id="floatingNoteTime"></span>
       </div>
       <p id="floatingNoteContent">No generated notes yet.</p>
       <pre id="floatingNoteDiagram"></pre>
+      <img id="floatingNoteIllustration" alt="Note illustration" style="display:none;">
     </div>
   </div>
 
@@ -1018,19 +1081,48 @@
     (function () {
       const panel = document.getElementById('floatingNotePanel');
       const header = document.getElementById('floatingNoteHeader');
+      const popOutBtn = document.getElementById('popOutNotesBtn');
       const toggleBtn = document.getElementById('floatingNoteToggle');
+      const bodyEl = document.getElementById('floatingNoteBody');
       const topicEl = document.getElementById('floatingNoteTopic');
       const timeEl = document.getElementById('floatingNoteTime');
       const contentEl = document.getElementById('floatingNoteContent');
       const diagramEl = document.getElementById('floatingNoteDiagram');
+      const illustrationEl = document.getElementById('floatingNoteIllustration');
 
-      // Dragging via plain JS mousedown / mousemove / mouseup
+      const originalParent = panel.parentNode;
+      const originalNextSibling = panel.nextSibling;
+      const notesEndpoint = window.location.origin + '/notes?latest=true';
+      const hasPiPSupport = 'documentPictureInPicture' in window;
+      let pipWindow = null;
+      let pollTimerId = null;
+      let latestNoteSnapshot = null;
+
+      if (!hasPiPSupport) {
+        popOutBtn.disabled = true;
+        popOutBtn.textContent = 'PiP unavailable';
+        popOutBtn.title = 'Document Picture-in-Picture is not supported in this browser; using in-page panel fallback.';
+      }
+
+      // HTML5 drag-and-drop so note text can be dragged into other apps/tabs (works inside PiP too)
+      bodyEl.addEventListener('dragstart', (e) => {
+        if (!e.dataTransfer) return;
+        const topic = latestNoteSnapshot?.topic || topicEl.textContent || 'Focus Note';
+        const content = latestNoteSnapshot?.content || contentEl.textContent || '';
+        const diagram = latestNoteSnapshot?.diagram ? '\n\n' + latestNoteSnapshot.diagram : '';
+        const payload = `${topic}\n\n${content}${diagram}`;
+        e.dataTransfer.setData('text/plain', payload);
+        e.dataTransfer.setData('text/markdown', `# ${topic}\n\n${content}${diagram}`);
+        e.dataTransfer.effectAllowed = 'copy';
+      });
+
+      // Fallback in-page dragging when NOT popped out into Document PiP
       let isDragging = false;
       let offsetX = 0;
       let offsetY = 0;
 
       header.addEventListener('mousedown', (e) => {
-        if (e.target === toggleBtn) return;
+        if (pipWindow || e.target === toggleBtn || e.target === popOutBtn) return;
         isDragging = true;
         const rect = panel.getBoundingClientRect();
         panel.style.left = rect.left + 'px';
@@ -1041,7 +1133,7 @@
       });
 
       document.addEventListener('mousemove', (e) => {
-        if (!isDragging) return;
+        if (!isDragging || pipWindow) return;
         const maxLeft = Math.max(0, window.innerWidth - panel.offsetWidth);
         const maxTop = Math.max(0, window.innerHeight - header.offsetHeight);
         const nextLeft = Math.min(Math.max(0, e.clientX - offsetX), maxLeft);
@@ -1054,25 +1146,105 @@
         isDragging = false;
       });
 
-      // Minimize / collapse toggle
+      // Minimize / collapse toggle (works in both in-page panel and PiP window)
       toggleBtn.addEventListener('click', () => {
         const collapsed = panel.classList.toggle('collapsed');
         toggleBtn.textContent = collapsed ? '+' : '−';
         toggleBtn.setAttribute('aria-expanded', String(!collapsed));
       });
 
+      function startPolling(targetWin) {
+        if (pollTimerId) {
+          clearInterval(pollTimerId);
+          try { if (pipWindow) pipWindow.clearInterval(pollTimerId); } catch (_) {}
+          pollTimerId = null;
+        }
+        pollLatestNote();
+        pollTimerId = (targetWin || window).setInterval(pollLatestNote, 12000);
+      }
+
+      function copyStylesToPiP(targetDoc) {
+        // Copy stylesheets (Google Fonts, KaTeX CSS) and inline <style> blocks into the PiP document
+        Array.from(document.querySelectorAll('link[rel="stylesheet"], style')).forEach((node) => {
+          targetDoc.head.appendChild(node.cloneNode(true));
+        });
+        const pipBase = targetDoc.createElement('style');
+        pipBase.textContent = `
+          html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #0f172a;
+          }
+        `;
+        targetDoc.head.appendChild(pipBase);
+      }
+
+      function attachPanelToMainPage() {
+        panel.classList.remove('in-pip');
+        if (originalNextSibling && originalNextSibling.parentNode === originalParent) {
+          originalParent.insertBefore(panel, originalNextSibling);
+        } else {
+          originalParent.appendChild(panel);
+        }
+      }
+
+      popOutBtn.addEventListener('click', async () => {
+        if (!hasPiPSupport) return;
+        if (pipWindow && !pipWindow.closed) {
+          pipWindow.focus();
+          return;
+        }
+        try {
+          pipWindow = await window.documentPictureInPicture.requestWindow({
+            width: 320,
+            height: 400,
+          });
+          pipWindow.document.title = 'Focus Notes — Live';
+          copyStylesToPiP(pipWindow.document);
+
+          panel.classList.add('in-pip');
+          panel.classList.remove('collapsed');
+          toggleBtn.textContent = '−';
+          toggleBtn.setAttribute('aria-expanded', 'true');
+          pipWindow.document.body.appendChild(panel);
+
+          // Poll from within the PiP window's own context
+          startPolling(pipWindow);
+
+          pipWindow.addEventListener('pagehide', () => {
+            if (pollTimerId) {
+              try { pipWindow.clearInterval(pollTimerId); } catch (_) {}
+              pollTimerId = null;
+            }
+            pipWindow = null;
+            attachPanelToMainPage();
+            startPolling(window);
+          });
+        } catch (err) {
+          console.error('Failed to open Document Picture-in-Picture window:', err);
+          pipWindow = null;
+        }
+      });
+
       // Poll /notes?latest=true every 12 seconds
       function pollLatestNote() {
-        fetch('/notes?latest=true')
+        const fetcher = (pipWindow && !pipWindow.closed) ? pipWindow.fetch.bind(pipWindow) : window.fetch.bind(window);
+        fetcher(notesEndpoint)
           .then((res) => res.json())
           .then((data) => {
             const note = data.note || (data.notes && data.notes[0]) || null;
+            latestNoteSnapshot = note;
             if (!note) {
               topicEl.textContent = 'No notes yet';
               timeEl.textContent = '';
               contentEl.textContent = 'No generated notes yet.';
               diagramEl.style.display = 'none';
               diagramEl.textContent = '';
+              illustrationEl.style.display = 'none';
+              illustrationEl.removeAttribute('src');
               return;
             }
             topicEl.textContent = note.topic || 'Untitled';
@@ -1086,12 +1258,19 @@
               diagramEl.style.display = 'none';
               diagramEl.textContent = '';
             }
+            if (note.illustration_path) {
+              illustrationEl.src = window.location.origin + note.illustration_path;
+              illustrationEl.alt = 'Illustration for ' + (note.topic || 'note');
+              illustrationEl.style.display = 'block';
+            } else {
+              illustrationEl.style.display = 'none';
+              illustrationEl.removeAttribute('src');
+            }
           })
           .catch((err) => console.error('Floating note poll failed:', err));
       }
 
-      pollLatestNote();
-      setInterval(pollLatestNote, 12000);
+      startPolling(window);
     })();
   </script>
 </body>
