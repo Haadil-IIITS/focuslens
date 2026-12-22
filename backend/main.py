@@ -43,7 +43,8 @@ USE_FASTER_WHISPER = True  # set False if faster-whisper not available or too sl
 # ----------------------------------------------------------------------
 # Gemini is used ONLY for diagrammatic representation (note illustrations),
 # never for per-frame vision analysis, note writing, or transcription.
-# Those go through Glyph-Cluster (see call_llm / call_writing_model below).
+# Those run locally through Ollama (see call_llm / call_writing_model below):
+# no API key, no quota, frames never leave this machine.
 GOOGLE_AI_API_KEY = os.getenv("GOOGLE_AI_API_KEY", "")
 GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image")
 GEMINI_IMAGE_API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_IMAGE_MODEL}:generateContent"
@@ -59,21 +60,64 @@ ILLUSTRATION_STYLE_SUFFIX = (
     "matching handwritten study notes — not a photorealistic or glossy AI-generated look."
 )
 
-AVAILABLE_WRITING_MODELS = (
-    "nemotron-3.5-lightning-free",
-    "glyph-cluster",
-    "beam-contributor",
-)
-WRITING_MODEL = os.getenv("WRITING_MODEL", "glyph-cluster")
-WRITING_API_URL = os.getenv("WRITING_API_URL", "https://api.glyph-cluster.com/v1/chat/completions")
+# Local Ollama (https://ollama.com) — install it, then pull the models:
+#   ollama pull qwen3-vl:4b        # vision + text (screenshots / OCR)
+#   ollama pull nomic-embed-text   # embeddings (optional; local fallback exists)
+# Smaller/faster vision option: qwen3-vl:2b. Larger/better: qwen3-vl:8b.
+OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+OLLAMA_VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "qwen3-vl:4b")
+OLLAMA_TEXT_MODEL = os.getenv("OLLAMA_TEXT_MODEL", OLLAMA_VISION_MODEL)
+OLLAMA_EMBED_MODEL = os.getenv("OLLAMA_EMBED_MODEL", "nomic-embed-text")
+OLLAMA_TIMEOUT_SECONDS = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "120"))
 
-# 1) Try local Ollama nomic-embed-text first.
-OLLAMA_EMBED_URL = "http://localhost:11434/api/embeddings"
-OLLAMA_EMBED_MODEL = "nomic-embed-text"
+WRITING_MODEL = os.getenv("WRITING_MODEL", OLLAMA_TEXT_MODEL)
+AVAILABLE_WRITING_MODELS = tuple(
+    m.strip()
+    for m in os.getenv("OLLAMA_WRITING_MODELS", WRITING_MODEL).split(",")
+    if m.strip()
+) or (WRITING_MODEL,)
 
-# 2) Fallback to Glyph‑Cluster API (which provides an embeddings endpoint).
-GLYPH_EMBED_URL = "https://api.glyph-cluster.com/v1/embeddings"
-GLYPH_API_KEY = os.getenv("GLYPH_API_KEY", "")  # set env var if you have a key
+
+def _call_ollama(
+    prompt: str,
+    model: str,
+    image_paths: list[str] | None = None,
+    temperature: float = 0.0,
+) -> str:
+    """Call a local Ollama model via /api/chat. Images go as raw base64
+    (no data: prefix) in the message's ``images`` array."""
+    message: dict = {"role": "user", "content": prompt}
+    images: list[str] = []
+    for img_p in image_paths or []:
+        if img_p and os.path.exists(img_p):
+            with open(img_p, "rb") as f:
+                images.append(base64.b64encode(f.read()).decode("utf-8"))
+    if images:
+        message["images"] = images
+
+    payload = {
+        "model": model,
+        "messages": [message],
+        "stream": False,
+        "options": {"temperature": temperature},
+    }
+    try:
+        resp = requests.post(
+            f"{OLLAMA_HOST}/api/chat", json=payload, timeout=OLLAMA_TIMEOUT_SECONDS
+        )
+    except requests.ConnectionError as e:
+        raise RuntimeError(
+            f"Ollama is not reachable at {OLLAMA_HOST}. Install it from "
+            "https://ollama.com, make sure it is running (`ollama serve`), "
+            f"and pull the model (`ollama pull {model}`)."
+        ) from e
+    if resp.status_code == 404:
+        raise RuntimeError(
+            f"Ollama model '{model}' is not pulled yet. Run: ollama pull {model}"
+        )
+    if resp.status_code != 200:
+        raise RuntimeError(f"Ollama API error {resp.status_code}: {resp.text[:200]}")
+    return (resp.json().get("message", {}).get("content", "") or "").strip()
 
 
 def call_llm(
@@ -81,41 +125,19 @@ def call_llm(
     image_path: str | None = None,
     image_paths: list[str] | None = None,
 ) -> str:
-    """Call Glyph-Cluster for vision/text analysis.
+    """Vision/text analysis on the local Ollama vision model.
 
     Gemini is deliberately NOT used here: it is reserved for diagrammatic
     representation only (see generate_illustration /
     _decide_visual_and_generate_illustration). Per-frame image analysis
-    must never burn Gemini quota.
+    runs locally, so it burns no API quota.
     """
-    if not GLYPH_API_KEY:
-        raise RuntimeError(
-            "No vision/text LLM configured (set GLYPH_API_KEY). "
-            "Gemini is reserved for diagram illustrations only."
-        )
-
     all_images: list[str] = []
     if image_path:
         all_images.append(image_path)
     if image_paths:
         all_images.extend(image_paths)
-
-    content: list[dict] | str = prompt
-    if all_images:
-        content = [{"type": "text", "text": prompt}]
-        for img_p in all_images:
-            if img_p and os.path.exists(img_p):
-                with open(img_p, "rb") as f:
-                    b64_img = base64.b64encode(f.read()).decode("utf-8")
-                ext = Path(img_p).suffix.lower().lstrip(".") or "jpeg"
-                mime = "jpeg" if ext == "jpg" else ext
-                content.append({"type": "image_url", "image_url": {"url": f"data:image/{mime};base64,{b64_img}"}})
-    payload = {"model": VISION_MODEL, "messages": [{"role": "user", "content": content}], "temperature": 0}
-    headers = {"Authorization": f"Bearer {GLYPH_API_KEY}"}
-    resp = requests.post(VISION_ANALYSIS_API, json=payload, headers=headers, timeout=30)
-    if resp.status_code == 200:
-        return resp.json().get("choices", [{}])[0].get("message", {}).get("content", "").strip()
-    raise RuntimeError(f"Glyph API error {resp.status_code}: {resp.text[:200]}")
+    return _call_ollama(prompt, OLLAMA_VISION_MODEL, all_images, temperature=0.0)
 
 
 def call_writing_model(
@@ -123,32 +145,16 @@ def call_writing_model(
     model_name: str | None = None,
     image_paths: list[str] | None = None,
 ) -> str:
-    """Call the configured note-writing model (separate from vision/audio analysis)."""
+    """Note writing on a local Ollama model (defaults to the vision model,
+    so a single pulled model covers the whole app)."""
     selected_model = model_name or WRITING_MODEL
-    if GLYPH_API_KEY:
-        content: list[dict] | str = prompt
-        if image_paths:
-            content = [{"type": "text", "text": prompt}]
-            for img_p in image_paths:
-                if img_p and os.path.exists(img_p):
-                    with open(img_p, "rb") as f:
-                        b64_img = base64.b64encode(f.read()).decode("utf-8")
-                    ext = Path(img_p).suffix.lower().lstrip(".") or "jpeg"
-                    mime = "jpeg" if ext == "jpg" else ext
-                    content.append({"type": "image_url", "image_url": {"url": f"data:image/{mime};base64,{b64_img}"}})
-        payload = {"model": selected_model, "messages": [{"role": "user", "content": content}], "temperature": 0.2}
-        headers = {"Authorization": f"Bearer {GLYPH_API_KEY}"}
-        try:
-            resp = requests.post(WRITING_API_URL, json=payload, headers=headers, timeout=30)
-            if resp.status_code == 200:
-                return resp.json().get("choices", [{}])[0].get("message", {}).get("content", "").strip()
-            print(f"Writing model '{selected_model}' error {resp.status_code}: {resp.text[:200]}")
-        except Exception as e:
-            print(f"Writing model '{selected_model}' request failed: {e}")
-
-    # Fall back to the Glyph vision/text model. Never Gemini: that is
-    # reserved for diagram illustrations only.
-    return call_llm(prompt, image_paths=image_paths)
+    try:
+        return _call_ollama(prompt, selected_model, image_paths, temperature=0.2)
+    except Exception as e:
+        if selected_model == OLLAMA_VISION_MODEL:
+            raise
+        print(f"Writing model '{selected_model}' failed ({e}); falling back to {OLLAMA_VISION_MODEL}")
+        return call_llm(prompt, image_paths=image_paths)
 
 
 def _local_hashed_embedding(text: str, dim: int = 768) -> list[float]:
@@ -172,19 +178,20 @@ def _local_hashed_embedding(text: str, dim: int = 768) -> list[float]:
 
 
 def get_embedding(topic: str) -> list[float]:
-    """Return an embedding vector for *topic* using Ollama, Glyph, or local hashed embedding."""
-    if GLYPH_API_KEY:
-        try:
-            payload = {"input": topic, "model": "glyph-embed"}
-            headers = {"Authorization": f"Bearer {GLYPH_API_KEY}"}
-            resp = requests.post(GLYPH_EMBED_URL, json=payload, headers=headers, timeout=5)
-            if resp.status_code == 200:
-                emb = resp.json().get("embedding")
-                if emb:
-                    return emb
-        except Exception:
-            pass
-
+    """Embedding via local Ollama (nomic-embed-text), else a local hashed
+    embedding. No external API either way."""
+    try:
+        resp = requests.post(
+            f"{OLLAMA_HOST}/api/embeddings",
+            json={"model": OLLAMA_EMBED_MODEL, "prompt": topic},
+            timeout=10,
+        )
+        if resp.status_code == 200:
+            emb = resp.json().get("embedding")
+            if emb:
+                return emb
+    except Exception:
+        pass
     return _local_hashed_embedding(topic)
 
 # ----------------------------------------------------------------------
@@ -676,35 +683,13 @@ def transcribe_audio_base64(audio_b64: str) -> str | None:
         except Exception as e:
             print(f"faster-whisper transcription failed: {e}")
 
-    # No Gemini transcription fallback: Gemini is for diagram illustrations only.
-    # Fallback: use Glyph‑Cluster API (which supports audio transcription)
-    if GLYPH_API_KEY:
-        try:
-            payload = {
-                "model": "glyph-whisper",  # hypothetical audio model
-                "input": audio_b64,
-                "language": "en",
-            }
-            headers = {"Authorization": f"Bearer {GLYPH_API_KEY}"}
-            resp = requests.post(
-                "https://api.glyph-cluster.com/v1/transcribe", json=payload, headers=headers, timeout=30
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                text = data.get("text", "")
-                if text:
-                    return text.strip()
-        except Exception as e:
-            print(f"Glyph‑Cluster transcription fallback failed: {e}")
-
+    # Transcription is local-only (faster-whisper). No Gemini, no cloud fallback.
     # Last resort: return None (no transcription available)
     return None
 
 # ----------------------------------------------------------------------
-# Vision analysis (Glyph‑Cluster API)
+# Vision analysis (local Ollama, OLLAMA_VISION_MODEL)
 # ----------------------------------------------------------------------
-VISION_ANALYSIS_API = "https://api.glyph-cluster.com/v1/chat/completions"
-VISION_MODEL = "glyph-cluster"
 
 VISION_PROMPT = """You are an assistant for a focus-note taking app. Look at the provided image (a shared lecture video, screen, slide, code editor, or study session) and answer the following:
 
@@ -723,7 +708,7 @@ Example:
 """
 
 def analyze_image(image_path: str) -> dict:
-    """Send an image to the Glyph vision LLM and return parsed JSON.
+    """Send an image to the local Ollama vision model and return parsed JSON.
 
     Gemini is not used for per-frame images; it is reserved for
     diagrammatic representation (note illustrations) only.
@@ -1039,9 +1024,7 @@ async def patterns():
     for idx, label in enumerate(labels):
         cluster_notes[label].append(note_data[idx])
 
-    # Summarize each cluster's theme using the LLM
-    VISION_ANALYSIS_API = "https://api.glyph-cluster.com/v1/chat/completions"
-    VISION_MODEL = "glyph-cluster"
+    # Summarize each cluster's theme using the local Ollama model
 
     clusters_out = []
     for cluster_id, notes_in_cluster in cluster_notes.items():
@@ -1053,20 +1036,11 @@ Notes:
 {combined}
 
 Theme label:"""
-        payload = {
-            "model": VISION_MODEL,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0,
-        }
-        headers = {}
-        if GLYPH_API_KEY:
-            headers["Authorization"] = f"Bearer {GLYPH_API_KEY}"
-        resp = requests.post(VISION_ANALYSIS_API, json=payload, headers=headers, timeout=30)
-        if resp.status_code != 200:
+        try:
+            theme = call_llm(prompt).strip() or f"Cluster {cluster_id}"
+        except Exception as e:
+            print(f"Cluster theme generation failed: {e}")
             theme = f"Cluster {cluster_id}"
-        else:
-            content = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
-            theme = content.strip() or f"Cluster {cluster_id}"
 
         clusters_out.append(
             {

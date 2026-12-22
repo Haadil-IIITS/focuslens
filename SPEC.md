@@ -8,7 +8,7 @@ A full‑stack web application that lets users capture handwritten or typed note
 
 1. Scaffold – Set up the project structure (backend, frontend, sample_notes) and basic FastAPI + static HTML.
 2. Screen Capture – Integrate a client‑side canvas or library to capture user screens or camera frames.
-3. Vision Analysis – Send captured images to a vision model (Glyph‑Cluster API) for OCR/content extraction.
+3. Vision Analysis – Send captured images to a local Ollama vision model (`OLLAMA_VISION_MODEL`, default `qwen3-vl:4b`) for OCR/content extraction.
 4. Dedup Buffer – Implement a duplicate‑detection routine using cosine similarity (threshold 0.85) and a 20 s dwell time.
 5. Style‑Matched Note Generation – Transform extracted text into notes matching the user's style (English/Hindi mix, tone, bullet vs prose, abbreviations).
 6. Distraction Nudges – Periodically check the last 5 classifications; if 3+ are "distracted", fire a browser notification.
@@ -24,7 +24,7 @@ Similarity threshold: 0.85 (tunable constant `SIMILARITY_THRESHOLD` in `backend/
 
 Nudge threshold: 3 out of the last 5 classifications (`classification_history` in `backend/main.py`). If 3+ of the last 5 captured states are "distracted", a distraction nudge is triggered.
 
-Audio capture: activated when the user shares audio via `getDisplayMedia({ video: true, audio: true })`. The frontend uses `MediaRecorder` to record ~10‑second chunks of the shared tab's audio track and POSTs them to `/audio-capture`. The backend saves chunks to `audio_captures/` and attempts transcription using `faster-whisper` (if installed) or a Glyph‑Cluster fallback model. Audio is **optional** — if no audio track is present the capture silently continues without recording. The result merged into the analysis output as `"transcript": "..."` (or `null`), combined with the visual topic text before feeding the dedup buffer and note generator.
+Audio capture: activated when the user shares audio via `getDisplayMedia({ video: true, audio: true })`. The frontend uses `MediaRecorder` to record ~10‑second chunks of the shared tab's audio track and POSTs them to `/audio-capture`. The backend saves chunks to `audio_captures/` and attempts transcription locally using `faster-whisper` (if installed; no cloud fallback). Audio is **optional** — if no audio track is present the capture silently continues without recording. The result merged into the analysis output as `"transcript": "..."` (or `null`), combined with the visual topic text before feeding the dedup buffer and note generator.
 
 Style guide: cached as `style_guide.txt` in `backend/` (generated from `sample_notes/` and stored handwriting images via `ensure_style_guide()` in `backend/main.py`). If your writing style changes, delete `style_guide.txt` or use `POST /reanalyze-style` / `POST /style-guide/refresh` to regenerate it automatically.
 
@@ -38,7 +38,7 @@ Similarity-based note retrieval (additive to `style_guide.txt`): before generati
 - If similar notes are found, they are passed into the prompt (`"Here's how I've written about related topics before: [retrieved notes]. Continue in that voice, and avoid repeating what's already covered — add new information instead."`) instead of the static 2 examples, while keeping `style_guide.txt` in the prompt.
 - Fallback behavior: if no existing notes meet the `0.25` similarity threshold (e.g., for the very first notes or unrelated topics), generation falls back to the 2 static examples from `sample_notes/` (or built-in placeholder examples if fewer than 2 exist).
 
-Vision analysis approach: Glyph‑Cluster API (chosen because Ollama is not installed on this platform). The API returns a JSON object conforming to the following schema:
+Vision analysis approach: local Ollama (`POST {OLLAMA_HOST}/api/chat`, default host `http://localhost:11434`, model `OLLAMA_VISION_MODEL` default `qwen3-vl:4b`; images sent as raw base64 in the message `images` array). No API key or quota; frames never leave the machine. Setup: install Ollama from https://ollama.com and `ollama pull qwen3-vl:4b` (2b = smaller/faster, 8b = larger/better). The model returns a JSON object conforming to the following schema:
 
 JSON schema for analysis results:
 {
@@ -73,7 +73,7 @@ Feedback & Style Guide Refresh:
 - When to call `/style-guide/refresh`: Call it periodically or manually after editing several generated notes via `PATCH /notes/{id}` so future note generation adapts to your corrections.
 
 Writing Model Configuration & Comparison:
-- `WRITING_MODEL` (env var or constant in `backend/main.py`, default `"glyph-cluster"`): Separates note-writing model selection from vision/audio analysis (`analyze_image()`, `transcribe_audio_base64()` remain on the vision/audio model). Valid options in `AVAILABLE_WRITING_MODELS`: `"nemotron-3.5-lightning-free"`, `"glyph-cluster"`, and `"beam-contributor"`.
+- `WRITING_MODEL` (env var, default `OLLAMA_TEXT_MODEL`, which defaults to `OLLAMA_VISION_MODEL` = `"qwen3-vl:4b"`): note writing runs on a local Ollama model, so one pulled model covers the whole app. `AVAILABLE_WRITING_MODELS` comes from the comma-separated `OLLAMA_WRITING_MODELS` env var (default: just `WRITING_MODEL`) for the side-by-side comparison endpoint; any locally pulled Ollama model name is valid.
 - `POST /test-writing-model`: Accepts `{"topic": "...", "description": "...", "transcript": "..."}`, reuses Stage 8 similarity-based note retrieval (`retrieve_similar_notes()`), and returns generated notes from all three models side by side (`results` keyed by model name) without saving any of them to SQLite.
 
 Floating Notes Panel (Document Picture-in-Picture with In-Page Fallback):
@@ -94,7 +94,7 @@ Paper-Page Note Styling:
 - Inline math (KaTeX) and optional diagram blocks (`.note-diagram`, `#floatingNoteDiagram`) have transparent backgrounds and no borders so they blend directly into the plain paper page. Purely visual/CSS with no backend changes.
 
 Optional Note Illustrations (Google AI Studio / Gemini Image API):
-- **Gemini is used only for this diagrammatic representation.** Per-frame vision analysis (`analyze_image()` / `call_llm()`), note writing, style analysis and audio transcription go through Glyph-Cluster / faster-whisper, never Gemini — so captured images do not burn Gemini quota. The illustration *decision* step also runs on Glyph; Gemini is called only when that decision is `"illustration"`.
+- **Gemini is used only for this diagrammatic representation.** Per-frame vision analysis (`analyze_image()` / `call_llm()`), note writing and style analysis run locally on Ollama, and audio transcription on faster-whisper — never Gemini, so captured images do not burn Gemini quota. The illustration *decision* step also runs on Ollama; Gemini is called only when that decision is `"illustration"`.
 - Environment variable: `GOOGLE_AI_API_KEY` (never hardcoded or committed; placeholder included in `.env.example`). Optional model override: `GEMINI_IMAGE_MODEL` (default `"gemini-2.5-flash-image"`).
 - Illustration-prompt generation step (`_decide_visual_and_generate_illustration()` in `backend/main.py`): after a note's text content is finalized, the LLM chooses `"none"` (purely narrative/abstract topics), `"mermaid"` (exact structural relationships), or `"illustration"` (conceptual/visual diagrams). Only when `"illustration"` is chosen does it draft a short sketch prompt and send it to Gemini's image generation API styled as `"simple, minimal black-and-white line sketch, hand-drawn aesthetic, matching handwritten study notes — not a photorealistic or glossy AI-generated look."`
 - Storage & DB column: generated images are saved under `backend/illustrations/` (served at `/illustrations/<filename>`) and linked via the new `illustration_path` column on the `notes` table. If `GOOGLE_AI_API_KEY` is unset or generation fails, the note still saves normally with `illustration_path = null`.
